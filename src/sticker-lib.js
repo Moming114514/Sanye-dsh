@@ -76,6 +76,7 @@ export function normalizeStickerEntry(raw) {
   return {
     id,
     no,
+    emojiId: String(entry.emojiId || entry.emoji_id || '').trim(),
     resId: String(entry.resId || entry.emoji_id || id).trim(),
     url: String(entry.url || '').trim(),
     md5: String(entry.md5 || '').trim().toUpperCase(),
@@ -163,6 +164,7 @@ export function mergeStickerLibrary(existing, fetched, { complete = true } = {})
       ...(old || {}),
       id,
       no: old?.no || 0,
+      emojiId: old?.emojiId || '',
       resId: String(item.resId || item.emoji_id || id).trim(),
       url: String(item.url || old?.url || '').trim(),
       md5: String(item.md5 || old?.md5 || '').trim().toUpperCase(),

@@ -190,6 +190,11 @@ import {
   ensureStickerIndex,
   rankStickers
 } from './sticker-semantics.js';
+import {
+  fetchCollectedFaceList,
+  matchCollectedFace,
+  fileMd5
+} from './lib/sticker-collect.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -2395,19 +2400,21 @@ async function main() {
     if (!mediaList.length) throw new Error('这条消息没有可收藏的图片/表情');
     const media = mediaList[0];
     let file = '';
+    let imageBuffer = null;
     // STICKER_KIND_PATCH：'sticker'（QQ 表情/动图）也要走图片字节这条路，否则动图收藏必失败
     if (media?.kind === 'image' || media?.kind === 'sticker') {
       // 优先取图片字节转 base64，避免 SnowLuma 直接下载聊天图片 URL 失败（带签名/防盗链）。
       // 严禁把消息里的原始 media.url / media.file 直接交给 OneBot 去下载：那会绕过 SSRF/本地文件防护。
       const img = await fetchOneBotImage(media);
       if (img?.buffer) {
+        imageBuffer = img.buffer;
         file = stickerTempPath(img.buffer, img.mimeType);
       } else {
         throw new Error('无法安全获取该图片字节，已拒绝收藏');
       }
     } else if (media?.kind === 'face') {
       const face = await fetchFaceMedia(media);
-      if (face?.buffer) file = stickerTempPath(face.buffer, face.mimeType);
+      if (face?.buffer) { imageBuffer = face.buffer; file = stickerTempPath(face.buffer, face.mimeType); }
     }
     if (!file) throw new Error('无法获取该表情的图片源');
     assertSendAllowed();
@@ -2416,18 +2423,29 @@ async function main() {
       throw new Error(`add_custom_face 失败: ${addRes?.wording || addRes?.retcode || 'unknown'}`);
     }
     let emojiId = String(addRes.data?.emoji_id || '');
-    if (!emojiId) {
-      // 该版本 NapCat 不返回 emoji_id：用「收藏前/后 id 差集」找出新加的那张。
-      const beforeIds = new Set((stickerEntries || []).map((e) => String(e.id)));
-      const syncedNow = await syncStickerLibrary(true);
-      const addedEntry = (syncedNow?.entries ?? stickerEntries).find((e) => !beforeIds.has(String(e.id)));
-      emojiId = String(addedEntry?.id || '');
-      if (emojiId) log('[sticker] add_custom_face 未返回 emoji_id，已通过差集识别新表情 ' + emojiId);
+    let collectIndex = 0;
+    let collectMatched = emojiId ? 'add' : 'none';
+    // STICKER_ID_PATCH：收完立刻拉一次收藏列表反查编号（有些 NapCat 不返回 emoji_id）。
+    // 查不到就如实说「暂未取到」，不能把成功当失败。
+    try {
+      const listCount = Math.min(500, Math.max(1, Number(cfg.socialV2?.sticker?.maxListCount) || 100));
+      const fetchedList = await fetchCollectedFaceList(bot, { count: listCount });
+      const m = matchCollectedFace({
+        fetched: fetchedList,
+        addEmojiId: emojiId,
+        md5: imageBuffer ? fileMd5(imageBuffer) : '',
+        fileName: file
+      });
+      emojiId = m.emojiId || emojiId;
+      collectIndex = m.index;
+      collectMatched = m.matched;
+      if (emojiId) log(`[sticker] 收藏编号 ${emojiId}（matched=${collectMatched}${collectIndex ? '，第 ' + collectIndex + ' 个' : ''}）`);
+    } catch (error) {
+      log('[sticker] 反查收藏编号失败（不影响收藏本身）:', error?.message ?? error);
     }
-    if (!emojiId) throw new Error('add_custom_face 成功但没有拿到新表情编号，请用 qq_list_stickers 复查');
     const maxRemarkChars = Math.max(1, Number(cfg.socialV2?.sticker?.collect?.maxRemarkChars) || 20);
     const cleanRemark = String(remark ?? '').trim().slice(0, maxRemarkChars);
-    if (cleanRemark) {
+    if (emojiId && cleanRemark) {
       assertSendAllowed();
       // STICKER_REMARK_QUIET：有些 NapCat 没实现 modify_custom_face，会一直报「备注失败」但其实无影响
       // （我们自己库里有描述）。失败一次就记住，之后不再调用、也不再刷日志。
@@ -2442,6 +2460,7 @@ async function main() {
     // 强制刷新本地库，让刚收藏的表情立即可用（并在合并时拿到编号 + 兜底情绪/内容）。
     const synced = await syncStickerLibrary(true);
     const entry = findSticker(synced?.entries ?? stickerEntries, emojiId);
+    if (entry && emojiId && entry.emojiId !== emojiId) { entry.emojiId = emojiId; saveStickerStoreSafe(); }
     // 收藏时模型看过图，顺手给的 emotion/content 比事后自动推断准，直接落到本地库。
     let tagged = entry;
     if (entry && (meta.emotion || meta.content || (Array.isArray(meta.keywords) && meta.keywords.length))) {
@@ -2453,7 +2472,8 @@ async function main() {
     }
     // STICKER_CAP_PATCH：收藏完顺手把超过上限的旧表情淘汰掉
     try { await pruneStickerLibrary(emojiId); } catch (error) { log('[sticker] 淘汰旧表情失败:', error?.message ?? error); }
-    return { emojiId, entry: tagged || null, remark: cleanRemark };
+    const collectNote = emojiId ? `收好了，编号 #${emojiId}` : '已收藏，编号暂未取到';
+    return { emojiId, entry: tagged || null, remark: cleanRemark, index: collectIndex, matched: collectMatched, note: collectNote };
   }
 
   function saveSlangStore() {
@@ -7320,7 +7340,7 @@ async function main() {
             saveSocialV2State();
             log(`[sticker] AI 收藏表情 ${key}: ${result.emojiId}${result.remark ? '（备注：' + result.remark + '）' : ''}`);
             appendActivity(`${key} [sticker] AI 收藏表情：${result.remark || result.emojiId}`);
-            sendJson({ ok: true, key, sticker: result.entry, emojiId: result.emojiId, remark: result.remark });
+            sendJson({ ok: true, key, sticker: result.entry, emojiId: result.emojiId, remark: result.remark, index: result.index ?? 0, matched: result.matched || '', note: result.note || '' });
           } catch (error) {
             const idx = st.stickerCollectTimes.indexOf(now);
             if (idx >= 0) st.stickerCollectTimes.splice(idx, 1);
