@@ -26,10 +26,12 @@ const aOwnerAt = rate.wakeGate({ key: 'group:680787260', reason: 'atMention', is
 assert.ok(allow(aOwnerAt), '主人 atMention 也应放行');
 
 const aOther = rate.wakeGate({ key: 'group:680787260', reason: 'atMention', isOwner: false });
-assert.ok(deny(aOther), '普通成员 atMention 应仍被拦');
+assert.ok(allow(aOther), '普通成员 atMention 现在也豁免（AT_EXEMPT）');
 
 const aQuestion = rate.wakeGate({ key: 'group:680787260', reason: 'question', isOwner: false });
-assert.ok(deny(aQuestion), '普通成员 question 应仍被拦');
+assert.ok(deny(aQuestion), '普通成员 question 满额应仍被拦');
+const aPlain = rate.wakeGate({ key: 'group:680787260', reason: 'anyMessage', isOwner: false });
+assert.ok(deny(aPlain), '普通消息满额应仍被拦');
 
 const saved = JSON.parse(fs.readFileSync(path.join(dir, 'group-rate.json'), 'utf8'));
 assert.equal(saved.groups['680787260'].count, 40, '主人直呼不应消耗当日配额');

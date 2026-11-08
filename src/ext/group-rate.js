@@ -147,6 +147,10 @@ export default {
     if (why === 'ownerMention' || (isOwner && /^(atMention|nameMention|ownerMention)$/.test(why))) {
       return { allow: true, reason: `[频繁度] 主人消息，跳过限制 ${k}（${why}）` };
     }
+    // AT_EXEMPT：被 @ 点名或被拍，不占群频率额度
+    if (why === 'atMention' || why === 'poke') {
+      return { allow: true, reason: `[频繁度] 被 ${why === 'poke' ? '拍一拍' : '@ 点名'}，跳过限制 ${k}` };
+    }
     const gid = k.slice('group:'.length).replace(/\D/g, '');
     const lv = groupLevel(gid);
     const cfg = LEVELS[lv];
