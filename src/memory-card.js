@@ -367,6 +367,10 @@ function normalizeRecord(item) {
     text: String(text).slice(0, 1200),
     detail: String(raw.detail ?? '').slice(0, 600),
     tags: asArray(raw.tags).map(String).slice(0, 12),
+    key: String(raw.key ?? ''),
+    why: String(raw.why ?? '').slice(0, 40),
+    supersededBy: String(raw.supersededBy ?? ''),
+    supersededAt: String(raw.supersededAt ?? ''),
     importance: clampInt(raw.importance, 20, 1, 100),
     importanceReasons: asArray(raw.importanceReasons).map(String).slice(0, 12),
     emotional: clampInt(raw.emotional, 0, 0, 24),
@@ -966,7 +970,7 @@ export function tailFullRecords(paths, limit = 40, { maxReadBytes = 2 * 1024 * 1
       for (let i = lines.length - 1; i >= 0 && records.length < max; i -= 1) {
         try {
           const record = normalizeArchivedRecord(JSON.parse(lines[i]));
-          if (record) records.push(record);
+          if (record && !record.supersededBy) records.push(record);
         } catch {}
       }
       return records;
@@ -1029,6 +1033,7 @@ export function recallFullMemory(paths, query, { limit = 30, maxScanBytes = 200 
   const tokens = textTokens(q, 20);
   const scored = [];
   scanFullRecords(paths, (record) => {
+    if (record.supersededBy) return;
     const hay = `${record.title} ${record.text} ${record.speaker} ${asArray(record.tags).join(' ')}`;
     let score = 0;
     for (const token of tokens) if (hay.includes(token)) score += Math.min(4, token.length);
@@ -1166,11 +1171,22 @@ export function scoreMemory(input = {}, config = {}) {
   };
 }
 
+export function autoMemoryKey(text, tags = []) {
+  const oneLine = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const head = Array.from(oneLine).slice(0, 8).join('');
+  const tag = asArray(tags)[0] || 'memory';
+  return head ? `${head}.${tag}` : `memory.${tag}`;
+}
+
 function makeRecord(input, config, now) {
   const cfg = normalizeMemoryCardConfig(config);
   const cleanText = redactForMemory(input.text, { scope: input.scope ?? 'qq', maxChars: 600 });
   const cleanTitle = redactForMemory(input.title ?? '', { scope: input.scope ?? 'qq', maxChars: 100 });
   if (!cleanText && !cleanTitle) return null;
+  const keyInput = String(input.key ?? '').trim();
+  const structured = keyInput.length > 0;
+  const oneLine = structured ? Array.from(cleanText).slice(0, 60).join('') : cleanText;
+  const extraDetail = structured && Array.from(cleanText).length > 60 ? Array.from(cleanText).slice(60).join('') : '';
   const scored = scoreMemory({ ...input, text: cleanText }, cfg);
   const createdAt = timeOf(input.createdAt, now);
   const id = `mem_${hash(`${input.source}|${input.sourceId ?? ''}|${createdAt}|${cleanTitle}|${cleanText}`, 14)}`;
@@ -1182,8 +1198,12 @@ function makeRecord(input, config, now) {
     scope: scored.scope,
     kind: scored.kind,
     title: short(cleanTitle || cleanText, 80),
-    text: cleanText,
-    detail: redactForMemory(input.detail ?? '', { scope: input.scope ?? 'qq', maxChars: 500 }),
+    text: oneLine,
+    detail: redactForMemory(String(input.detail ?? '').trim() || extraDetail, { scope: input.scope ?? 'qq', maxChars: 500 }),
+    key: keyInput || autoMemoryKey(cleanText, scored.tags),
+    why: short(redactForMemory(input.why ?? '', { scope: input.scope ?? 'qq', maxChars: 40 }), 40),
+    supersededBy: '',
+    supersededAt: '',
     tags: scored.tags,
     importance: scored.importance,
     importanceReasons: scored.reasons,
@@ -1231,12 +1251,22 @@ export function addMemoryRecord(card, input, config = {}, now = Date.now()) {
   const cfg = normalizeMemoryCardConfig(config);
   const record = makeRecord(input, cfg, now);
   if (!record) return { added: false, record: null };
-  const duplicate = findDuplicate(card, record);
-  if (duplicate) {
-    duplicate.lastSeenAt = iso(now);
-    duplicate.recallCount = Math.min(999, (Number(duplicate.recallCount) || 0) + 1);
+  // 同键记忆：新记录覆盖旧记录（旧记录打 supersededBy，保留在文件里可查，不物理删除）。
+  const sameKey = record.key
+    ? card.records.find((item) => item.key === record.key && !item.supersededBy && item.id !== record.id)
+    : null;
+  if (sameKey) {
+    sameKey.supersededBy = record.id;
+    sameKey.supersededAt = iso(now);
     card.updatedAt = iso(now);
-    return { added: false, record: duplicate };
+  } else {
+    const duplicate = findDuplicate(card, record);
+    if (duplicate) {
+      duplicate.lastSeenAt = iso(now);
+      duplicate.recallCount = Math.min(999, (Number(duplicate.recallCount) || 0) + 1);
+      card.updatedAt = iso(now);
+      return { added: false, record: duplicate };
+    }
   }
   card.records.push(record);
   card.stats.ingested = (Number(card.stats.ingested) || 0) + 1;
@@ -1717,6 +1747,7 @@ function recordLine(record, { platform = 'qq', full = false } = {}) {
 
 function visibleFor(card, platform, cfg) {
   return card.records.filter((record) => {
+    if (record.supersededBy) return false; // 已被同键新记录取代：不进检索/注入
     // 完整卡（platform='all'）保留敏感条目供管理员查看；注入提示词的 QQ / B站 两版都排除。
     if (record.sensitive) return platform === 'all';
     if (platform === 'bili') {
@@ -2025,12 +2056,15 @@ export function maintainMemoryCard({
 }
 
 /** 手动加一条记忆（控制台用）。 */
-export function addManualMemory(card, { text, title = '', importance, scope = 'qq', tags = [] }, config = {}, now = Date.now()) {
+export function addManualMemory(card, { text, title = '', detail = '', why = '', key = '', importance, scope = 'qq', tags = [] }, config = {}, now = Date.now()) {
   const cfg = normalizeMemoryCardConfig(config);
   return addMemoryRecord(card, {
     source: 'manual',
     sourceId: `manual:${hash(`${now}|${text}`, 12)}`,
     text,
+    detail,
+    why,
+    key,
     title: title || `手动记下：${short(text, 24)}`,
     isOwner: false,
     direct: true,
