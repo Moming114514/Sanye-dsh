@@ -1,7 +1,7 @@
 {
  "schema": "routes/v1",
- "at": "2026-11-06T11:43:13.394Z",
- "count": 176,
+ "at": "2026-11-10T15:07:05.723Z",
+ "count": 177,
  "paths": {
   "/api/authorize/read": [
    "GET",
@@ -340,6 +340,9 @@
   "/api/socialV2/recall": [
    "GET",
    "POST"
+  ],
+  "/api/socialV2/recalls": [
+   "GET"
   ],
   "/api/socialV2/recent": [
    "GET"

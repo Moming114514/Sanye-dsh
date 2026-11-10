@@ -13,8 +13,10 @@ function dayOf(ts) {
   return new Date(Number(ts) + 8 * 3600e3).toISOString().slice(0, 10);
 }
 
-export function createLargeSampler({ stateDir, now = () => Date.now(), log = () => {}, gapMs = LARGE_SAMPLE_GAP_MS, dailyCap = LARGE_SAMPLE_DAILY_CAP }) {
+export function createLargeSampler({ stateDir, now = () => Date.now(), log = () => {}, gapMs = LARGE_SAMPLE_GAP_MS, dailyCap = LARGE_SAMPLE_DAILY_CAP, maxPerDay = dailyCap }) {
   const file = path.join(stateDir, 'large-sample.json');
+  let capValue = Math.max(1, Math.round(Number(maxPerDay) || LARGE_SAMPLE_DAILY_CAP));
+  function setMaxPerDay(n) { capValue = Math.max(1, Math.round(Number(n) || LARGE_SAMPLE_DAILY_CAP)); return capValue; }
   const read = () => {
     try {
       const obj = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -38,7 +40,7 @@ export function createLargeSampler({ stateDir, now = () => Date.now(), log = () 
     const cur = all[key] && typeof all[key] === 'object' ? all[key] : {};
     let count = Number(cur.count) || 0;
     if (cur.day !== day) count = 0;
-    if (count >= dailyCap) {
+    if (count >= capValue) {
       log(`[抽样] 今日已达上限 ${key}`);
       return false;
     }
@@ -47,8 +49,8 @@ export function createLargeSampler({ stateDir, now = () => Date.now(), log = () 
     if (!(Number(rng()) < p)) return false;
     const next = { ...all, [key]: { lastAt: t, day, count: count + 1 } };
     write(next);
-    log(`[抽样] 大群命中 ${key}（今日 ${count + 1}/${dailyCap}）`);
+    log(`[抽样] 大群命中 ${key}（今日 ${count + 1}/${capValue}）`);
     return true;
   }
-  return { trySample, file };
+  return { trySample, file, setMaxPerDay };
 }

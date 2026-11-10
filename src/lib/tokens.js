@@ -205,13 +205,17 @@ export function createTokenGuard({
     return r.blocked ? { error: r.error, retryAfterMs: r.retryAfterMs || 0, reason: r.reason } : null;
   }
 
-  function tokenGuardSendBlock(key, st, count = 1) {
+  function tokenGuardSendBlock(key, st, count = 1, opts = {}) {
     const g = tokenGuardCfg();
+    const capBySpeak = Math.max(0, Math.round(Number(opts?.maxOutbound) || 0));
+    const g2 = capBySpeak
+      ? { ...g, maxOutboundPerTurn: Math.min(Math.max(1, Math.round(Number(g.maxOutboundPerTurn) || 8)), capBySpeak) }
+      : g;
     if (g.enabled === false) return null;
-    const r = evaluateOutbound({ used: Number(st?.tokenTurnSent) || 0, count, guard: g });
+    const r = evaluateOutbound({ used: Number(st?.tokenTurnSent) || 0, count, guard: g2 });
     if (r.blocked) {
       const block = { error: r.error, reason: 'outbound', code: 'TOKEN_GUARD_SEND_LIMIT', setting: 'socialV2.tokenGuard.maxOutboundPerTurn', hint: '去 QQ → 高级设置 → Token 防爆破 → 调整每次醒来最多发送条数。' };
-      if (typeof reportLimitEvent === 'function') reportLimitEvent(key, { ...block, ok: false, path: 'QQ → 高级设置 → Token 防爆破', current: Number(st?.tokenTurnSent) || 0, limit: g.maxOutboundPerTurn });
+      if (typeof reportLimitEvent === 'function') reportLimitEvent(key, { ...block, ok: false, path: 'QQ → 高级设置 → Token 防爆破', current: Number(st?.tokenTurnSent) || 0, limit: g2.maxOutboundPerTurn });
       return block;
     }
     // 先占额度：即使后续网络失败也不放开，防止失败重试刷 token。

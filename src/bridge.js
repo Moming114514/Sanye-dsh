@@ -27,6 +27,7 @@ import { createPokeMerger } from './lib/poke-merge.js';
 import { createLargeSampler } from './lib/large-sample.js';
 import { createGroupDigest } from './lib/group-digest.js';
 import { createSentLog } from './lib/sent-log.js';
+import { createRecallLog } from './lib/recall-log.js';
 // R1：媒体段解析已抽到 src/lib/media-segments.js
 import { extractMediaFromSegments, sanitizeMediaSummary } from './lib/media-segments.js';
 import { SENSITIVE_RE } from './sensitive.js';
@@ -309,6 +310,7 @@ const pokeMerger = createPokeMerger({ stateDir: DSH_STATE_DIR });
 const largeSampler = createLargeSampler({ stateDir: DSH_STATE_DIR, log });
 const groupDigest = createGroupDigest({ stateDir: DSH_STATE_DIR, log });
 const sentLog = createSentLog({ stateDir: DSH_STATE_DIR, log });
+const recallLog = createRecallLog({ stateDir: DSH_STATE_DIR, log });
 // 待发唤醒是否允许沉默：只存在内存里，不写进 socialV2 状态。
 const pendingWakeNoSilent = new Map();
 // 容量告警私聊节流（同一档 10 分钟内最多一条；插件侧还有 12 小时的同档节流）。
@@ -1748,6 +1750,7 @@ async function main() {
   // CFG_HOT_RELOAD：面板改 config.json 后，运行期读 cfg 的分支不用重启就能生效。
   // 注意：启动时已经展开进闭包的值（turnGuard.maxSteps 等）仍然是旧值，需要重启才更新。
   let cfg = loadConfig();
+  try { largeSampler.setMaxPerDay(cfg.socialV2?.largeSample?.maxPerDay ?? 60); } catch {}
   const cfgFile = path.join(ROOT, 'config.json');
   const cfgStampOf = () => {
     try { const st = fs.statSync(cfgFile); return `${st.mtimeMs}:${st.size}`; } catch { return ''; }
@@ -1760,6 +1763,7 @@ async function main() {
     try {
       cfg = loadConfig();
       cfgStamp = stamp;
+      try { largeSampler.setMaxPerDay(cfg.socialV2?.largeSample?.maxPerDay ?? 60); } catch {}
       cfgReloadErrorAt = '';
       log(`[cfg] 配置已重新加载（${stamp}）${where ? ' @' + where : ''}`);
       return true;
@@ -5665,6 +5669,13 @@ async function main() {
           }
           return;
         }
+        if (req.method === 'GET' && url.pathname === '/api/socialV2/recalls') {
+          const ct = req.headers['x-console-token'];
+          if (!ct || String(ct) !== String(cfg.consoleToken || '')) { sendJson({ ok: false, error: '需要 console token' }, 403); return; }
+          const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
+          sendJson({ ok: true, items: recallLog.readRecalls(limit) });
+          return;
+        }
         if (req.method === 'POST' && url.pathname === '/api/socialV2/wake-config') {
           const body = await readBody();
           const key = String(body.key ?? '').trim();
@@ -6070,7 +6081,7 @@ async function main() {
           const st = getSocialV2State(key);
           const fishBlock = fishGuardSendBlock(key, st);
           if (fishBlock) { sendJson({ ok: false, ...fishBlock }, 403); return; }
-          const tokenBlock = tokenGuardSendBlock(key, st, messages.length);
+          const tokenBlock = tokenGuardSendBlock(key, st, messages.length, { maxOutbound: speakOutboundCap(st) });
           if (tokenBlock) { sendJson({ ok: false, ...tokenBlock }, 429); return; }
           const now = Date.now();
           try {
@@ -6205,7 +6216,7 @@ async function main() {
           const st = getSocialV2State(key);
           const fishBlock = fishGuardSendBlock(key, st);
           if (fishBlock) { sendJson({ ok: false, ...fishBlock }, 403); return; }
-          const tokenBlock = tokenGuardSendBlock(key, st, messages.length);
+          const tokenBlock = tokenGuardSendBlock(key, st, messages.length, { maxOutbound: speakOutboundCap(st) });
           if (tokenBlock) { sendJson({ ok: false, ...tokenBlock }, 429); return; }
           const now = Date.now();
           const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
@@ -6303,7 +6314,7 @@ async function main() {
           const st = getSocialV2State(key);
           const fishBlock = fishGuardSendBlock(key, st);
           if (fishBlock) { sendJson({ ok: false, ...fishBlock }, 403); return; }
-          const tokenBlock = tokenGuardSendBlock(key, st, 1);
+          const tokenBlock = tokenGuardSendBlock(key, st, 1, { maxOutbound: speakOutboundCap(st) });
           if (tokenBlock) { sendJson({ ok: false, ...tokenBlock }, 429); return; }
           const sendCfg = cfg.socialV2?.send ?? {};
           const now = Date.now();
@@ -6856,7 +6867,7 @@ async function main() {
           const st = getSocialV2State(key);
           const fishBlock = fishGuardSendBlock(key, st);
           if (fishBlock) { sendJson({ ok: false, ...fishBlock }, 403); return; }
-          const tokenBlock = body.dryRun === true ? null : tokenGuardSendBlock(key, st, 1);
+          const tokenBlock = body.dryRun === true ? null : tokenGuardSendBlock(key, st, 1, { maxOutbound: speakOutboundCap(st) });
           if (tokenBlock) { sendJson({ ok: false, ...tokenBlock }, 429); return; }
           // 两条来源：text（现场合成，需要本地 voxd）与 voice/file（语音库现成音频）。二选一。
           const sayText = String(body.text ?? '').trim();
@@ -7242,7 +7253,7 @@ async function main() {
             const st = getSocialV2State(key);
             const fishBlock = fishGuardSendBlock(key, st);
             if (fishBlock) { sendJson({ ok: false, ...fishBlock }, 403); return; }
-            const tokenBlock = tokenGuardSendBlock(key, st, 1);
+            const tokenBlock = tokenGuardSendBlock(key, st, 1, { maxOutbound: speakOutboundCap(st) });
             if (tokenBlock) { sendJson({ ok: false, ...tokenBlock }, 429); return; }
             const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
             const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
@@ -13359,13 +13370,18 @@ const toolJsonRetry = new Map(); // TOOLJSON_RETRY_PATCH // key -> { qq, at }
     // CACHEORDER_PATCH：把「每次唤醒都会变」的段落全部挪到最后，让前面一大段保持稳定——
     // 前缀稳定 = 缓存命中，命中价 ¥0.02/百万，未命中 ¥1/百万，差 50 倍。
     // 顺序：角色/人格/身份/规则（几乎不变）→ B站与记忆卡（一天变几次）→ 此刻状态/唤醒/表情匹配（每次都变）。
+    const speakCfg = cfg.socialV2?.speak || {};
+    const speakReasons = Array.isArray(speakCfg.onlyForReasons) ? speakCfg.onlyForReasons.map(String) : [];
+    const speakLine = (speakCfg.enabled !== false && speakReasons.includes(String(reason)))
+      ? `【你被叫醒了】说点有内容的：${Math.max(1, Number(speakCfg.wakeMinSentences) || 1)}~${Math.max(1, Number(speakCfg.maxMessagesPerWake) || 2)} 句，别只回一个字或一个表情。\n\n`
+      : '';
     const base = roleLine + personaV2Line + identityLine + provenanceLine + adminLine
       + tokenLine + antiAiLine + proactiveLine + stickerLine + preSleepLine
       + memoryCardLine + initialPromptLine
       + stickerTodoBlock + walletLine + tokenGuardLine
       + statusLine + wakeLine + memoryLine + participationLine + fishGuardLine + stickerMatchLine + mediaRuleLine
       /* CACHEORDER2: 易变段必须在末尾，新增易变段请追加到此处 */
-      + closureLine + replyLine + biliLine + relMemLine;
+      + closureLine + replyLine + biliLine + relMemLine + speakLine;
     lastWakePromptMeta = {
       role: roleLine.length,
       identity: identityLine.length,
@@ -13473,6 +13489,16 @@ function speakPolicyState(key, cfgNow) {
     ownerOnly: { mode: qqMode(), groupAllowed: isGroup ? Boolean(ownerOnlyGroupAllowed(k, cfgNow)) : false },
     safe: { coolUntil: (() => { try { return Number(safeCoolUntil(k)) || 0; } catch { return 0; } })() },
   };
+}
+
+function speakOutboundCap(st) {
+  try {
+    const sp = cfg.socialV2?.speak || {};
+    if (sp.enabled === false) return 0;
+    const reasons = Array.isArray(sp.onlyForReasons) ? sp.onlyForReasons.map(String) : [];
+    if (!reasons.includes(String(st?.lastWakeReason || ''))) return 0;
+    return Math.max(1, Math.round(Number(sp.maxMessagesPerWake) || 2));
+  } catch { return 0; }
 }
 
 function logSpeakPredict(key, reason) {
@@ -16145,10 +16171,35 @@ function logSpeakActual(key, allow, source, reason) {
       }
     } catch (e0) { globalThis.__botErr = String(e0?.message || e0); }
     void cacheIncomingMedia('group:' + event.group_id, event.message_id, event.message).catch(() => {});
+    try {
+      recallLog.cacheMessage({
+        gid: String(event.group_id),
+        msgId: String(event.message_id),
+        userId: String(event.sender?.user_id ?? event.user_id ?? ''),
+        name: String(event.sender?.card || event.sender?.nickname || ''),
+        text: segmentsToText(event.message),
+        at: Number(event.time) ? Number(event.time) * 1000 : Date.now()
+      });
+    } catch {}
+
     try { await handleIncoming('group', event.group_id, event, cfg); } catch (error) { log('处理群消息出错:', error?.message ?? error); }
   });
   bot.onNotice('notify', async (event) => {
-    try { await handlePokeNotice(event); } catch (error) { log('处理拍一拍事件出错:', error?.message ?? error); }
+    try {
+      if (event && event.notice_type === 'group_recall') {
+        const gid = String(event.group_id ?? '');
+        const msgId = String(event.message_id ?? '');
+        const hit = recallLog.findMessage(gid, msgId);
+        const who = String(event.user_id ?? '');
+        const op = String(event.operator_id ?? '');
+        recallLog.appendRecall({ at: Date.now(), gid, userId: who, operatorId: op, msgId, text: hit ? hit.text : null });
+        if (who === '1962605653' || op === '1962605653') {
+          log(`[撤回] 鱼小七撤回了 ${gid} 的消息 ${msgId}${hit ? '：' + String(hit.text || '').slice(0, 40) : '（原文未缓存）'}`);
+        }
+        return;
+      }
+      await handlePokeNotice(event);
+    } catch (error) { log('处理通知事件出错:', error?.message ?? error); }
   });
 
   // ── 上游健康：任何事件包都算「SnowLuma 还活着」，心跳还额外带接收链路健康度 ──
