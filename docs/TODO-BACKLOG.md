@@ -1,5 +1,10 @@
 # 待做清单（backlog）
 
+> **唯一待办入口**。别处不再单独记待办：
+> - 要问外部 AI 的 → `docs/OPEN-QUESTIONS.md`
+> - 已完成 → `docs/CHANGES.md`
+> - 长线方向 → `docs/ROADMAP.md` / `docs/V2-ROADMAP.md`
+
 > 规则：只记「说好了要做、但现在没做」的事。每条带：为什么、代价、是否需重启。
 > 完成一条就移到 CHANGES.md 并在本文件删除。
 
