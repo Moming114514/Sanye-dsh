@@ -26,6 +26,7 @@ import { applyModeDefaults, wakeAllowsSilent } from './lib/wake-mode.js';
 import { createPokeMerger } from './lib/poke-merge.js';
 import { createLargeSampler } from './lib/large-sample.js';
 import { createGroupDigest } from './lib/group-digest.js';
+import { createSentLog } from './lib/sent-log.js';
 // R1：媒体段解析已抽到 src/lib/media-segments.js
 import { extractMediaFromSegments, sanitizeMediaSummary } from './lib/media-segments.js';
 import { SENSITIVE_RE } from './sensitive.js';
@@ -307,6 +308,7 @@ const diveLimiter = createDiveLimiter({ stateDir: DSH_STATE_DIR });
 const pokeMerger = createPokeMerger({ stateDir: DSH_STATE_DIR });
 const largeSampler = createLargeSampler({ stateDir: DSH_STATE_DIR, log });
 const groupDigest = createGroupDigest({ stateDir: DSH_STATE_DIR, log });
+const sentLog = createSentLog({ stateDir: DSH_STATE_DIR, log });
 // 待发唤醒是否允许沉默：只存在内存里，不写进 socialV2 状态。
 const pendingWakeNoSilent = new Map();
 // 容量告警私聊节流（同一档 10 分钟内最多一条；插件侧还有 12 小时的同档节流）。
@@ -8555,6 +8557,11 @@ function fishLogOnce(k, m) {
 const fishGroupNames = new Map(); // groupId -> group_name（'' = 查不到）
   const fishChatWindows = new Map(); // groupId -> [{sender,userId,time,isSelf,isOwner,fish}]
 
+  // 这条消息是哪种唤醒触发的（只读；状态还没建立时返回空，绝不影响发送）。
+  function sentLogReason(key) {
+    try { return socialV2?.conversations?.get(key)?.lastWakeReason || ''; } catch { return ''; }
+  }
+
   function sendToQQ(key, msg) {
     const assertSendAllowed = captureSendGuard(key);
     const safeMsg = redactKnownTokensOnly(msg);
@@ -8569,6 +8576,7 @@ const fishGroupNames = new Map(); // groupId -> group_name（'' = 查不到）
           if (kind === 'private') await withTimeout(bot.sendPrivateMessage(Number(id), text(escapeCqText(part))), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
           else await withTimeout(bot.sendGroupMessage(Number(id), text(escapeCqText(part))), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
           noteSendSuccess(key, safeMsg);
+          sentLog.append({ at: Date.now(), key, reason: sentLogReason(key), text: String(escapeCqText(part)).replace(/\[CQ:[^\]]*\]/g, ''), via: 'send' });
         })
         .catch((error) => {
           lastSendFailed.set(key, true);
@@ -8834,6 +8842,7 @@ const fishGroupNames = new Map(); // groupId -> group_name（'' = 查不到）
         .join('')
         .replace(/\[CQ:[^\]]*\]/g, '');
       noteSendSuccess(sendKey, _segText);
+      sentLog.append({ at: Date.now(), key: sendKey, reason: sentLogReason(sendKey), text: _segText.replace(/\[CQ:[^\]]*\]/g, ''), via: replyToMessageId ? 'reply' : 'send' });
     } catch { noteSendSuccess(sendKey); }
     return body.data;
   }
@@ -8861,6 +8870,7 @@ const fishGroupNames = new Map(); // groupId -> group_name（'' = 查不到）
     try {
       const _segText = segments.filter((s) => s && s.type === 'text').map((s) => String(s?.data?.text || '')).join('');
       noteSendSuccess(`${kind}:${id}`, _segText);
+      sentLog.append({ at: Date.now(), key: `${kind}:${id}`, reason: sentLogReason(`${kind}:${id}`), text: _segText.replace(/\[CQ:[^\]]*\]/g, ''), via: 'group' });
     } catch {}
     return body.data;
   }
