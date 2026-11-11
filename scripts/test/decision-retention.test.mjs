@@ -7,8 +7,9 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'decision-j1-'));
 const dayDir = path.join(dir, 'decision');
 fs.mkdirSync(dayDir, { recursive: true });
 
-// 造 9 个老日文件
-const days = ['2026-10-25', '2026-10-26', '2026-10-27', '2026-10-28', '2026-10-29', '2026-10-30', '2026-10-31', '2026-11-01', '2026-11-02'];
+// 造 9 个老日文件（相对今天，避免日期写死后随时间过期）
+const dayKey = (offset) => new Date(Date.now() + 8 * 3600e3 - offset * 86400e3).toISOString().slice(0, 10);
+const days = [9, 8, 7, 6, 5, 4, 3, 2, 1].map(dayKey);
 for (const d of days) fs.writeFileSync(path.join(dayDir, d + '.jsonl'), JSON.stringify({ type: 'decision', day: d }) + '\n');
 
 const log = createDecisionLog({ stateDir: dir, log: () => {} });

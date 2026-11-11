@@ -62,7 +62,7 @@ import { createOwnerAudit } from './owner-audit.js';
 import { createTokenLedger } from './token-ledger.js';
 import { createTokenGuard } from './lib/tokens.js'; // R2
 import { createClosureClassifier } from './lib/closure.js'; // R3
-import { createMediaFetch } from './lib/media.js'; // R4
+import { createMediaFetch, ANIMATED_VIEW_HINT, isAnimatedMediaEntry } from './lib/media.js'; // R4
 import { createVoice } from './lib/voice.js'; // R5
 import { createSendGuard } from './lib/send-guard.js'; // R6
 import { createProfileOps } from './ext/profile-ops.js'; // R7
@@ -9120,11 +9120,12 @@ const fishGroupNames = new Map(); // groupId -> group_name（'' = 查不到）
 
   function mediaHintFor(key, messageRef, mediaList) {
     if (!Array.isArray(mediaList) || mediaList.length === 0 || !messageRef) return '';
+    const _animHint = mediaList.some(isAnimatedMediaEntry) ? ('\n' + ANIMATED_VIEW_HINT) : '';
     if (currentMode === 'reserved2') {
       // TASK-INPUT #1：从「如需要」改成硬规则，并把「调不到就明说」写死。
-      return `\n【图片/表情】本条消息包含 ${mediaList.length} 个图片/表情（消息ID=${messageRef}）。如果本条已经附了「这条消息的图」就直接看那段，不用再调工具；没附图时才调用 mcp__snowluma__qq_get_message_images（key="${key}", messageId="${messageRef}"）看清图里是什么；没看到就不要描述图里的内容。调不到或失败就说「图没加载出来」，不要凭空猜。`;
+      return `\n【图片/表情】本条消息包含 ${mediaList.length} 个图片/表情（消息ID=${messageRef}）。如果本条已经附了「这条消息的图」就直接看那段，不用再调工具；没附图时才调用 mcp__snowluma__qq_get_message_images（key="${key}", messageId="${messageRef}"）看清图里是什么；没看到就不要描述图里的内容。调不到或失败就说「图没加载出来」，不要凭空猜。` + _animHint;
     }
-    return `\n【图片/表情】本条消息包含 ${mediaList.length} 个图片/表情（消息ID=${messageRef}）。`;
+    return `\n【图片/表情】本条消息包含 ${mediaList.length} 个图片/表情（消息ID=${messageRef}）。` + _animHint;
   }
 
   function findMessageMedia(key, ref) {

@@ -6,6 +6,37 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+// ANIM6：动图按时间均匀取 6 帧（避开首尾空帧），拼 3 列 × 2 行。
+export const ANIM_TILE = { cols: 3, rows: 2 };
+export const ANIM_FRACTIONS = [0.03, 0.2, 0.4, 0.6, 0.8, 0.92];
+export const ANIMATED_VIEW_HINT = '按时间顺序讲：先…再…最后…；只讲整体在干嘛，不要逐格描述；看不出来就说看不清楚。';
+export function animFrameTimes(durationSec) {
+  const d = Number(durationSec) || 0;
+  if (!(d > 0)) return [];
+  return ANIM_FRACTIONS.map((f) => Number((d * f).toFixed(3)));
+}
+export function animFrameIndices(frameCount) {
+  const n = Math.max(1, Math.floor(Number(frameCount) || 0));
+  const want = 6;
+  if (n <= want) return Array.from({ length: n }, (_, i) => i);
+  const out = [];
+  for (let k = 0; k < want; k += 1) out.push(Math.round((k * (n - 1)) / (want - 1)));
+  for (let i = 0; i < out.length; i += 1) {
+    while (out[i] <= (i ? out[i - 1] : -1)) out[i] += 1;
+  }
+  if (out[out.length - 1] > n - 1) {
+    out[0] = 0;
+    for (let i = 1; i < want; i += 1) out[i] = Math.round((i * (n - 1)) / (want - 1));
+  }
+  return out;
+}
+export function isAnimatedMediaEntry(m) {
+  if (!m || typeof m !== 'object') return false;
+  if (m.kind === 'sticker' || String(m.subType || '') === '1') return true;
+  const name = String(m.file || m.url || m.name || '');
+  return /\.(gif|webp|apng)(\b|$)/i.test(name) || /image\/(gif|webp|apng)/i.test(String(m.mimeType || ''));
+}
+
 export function createMediaFetch({
   stateDir,
   log,
@@ -273,33 +304,76 @@ async function stickerFrameSheet(media, cachedFile = '') {
   };
 }
 
+
 // ANIM_STILL_PATCH：动图/表情包只取 3 帧拼成一张静图再送模型（模型看不了循环动画）
-async function flattenAnimated(buffer, mime) {
-  if (!buffer || !/gif|webp|apng/i.test(String(mime || ''))) return null;
-  let tmp = '';
-  try {
-    const os = await import('node:os');
-    const fs = await import('node:fs');
-    const pathMod = await import('node:path');
-    const cp = await import('node:child_process');
-    tmp = pathMod.join(os.tmpdir(), 'anim-' + Date.now() + '-' + process.pid + '.gif');
-    fs.writeFileSync(tmp, buffer);
-    const out = tmp + '.png';
-    await new Promise((resolve, reject) => {
-      execFile('ffmpeg', ['-y', '-v', 'error', '-i', tmp, '-vf', 'fps=1,scale=260:-1,tile=3x1', '-frames:v', '1', out],
-        { timeout: 15000 }, (err) => (err ? reject(err) : resolve()));
-    });
-    const buf = fs.readFileSync(out);
-    fs.rmSync(out, { force: true });
-    if (!buf || buf.length < 200) return null;
-    return { buffer: buf, mimeType: 'image/png' };
-  } catch (e) {
-    log('[media] 动图取帧失败：' + (e?.message || e));
-    return null;
-  } finally {
-    if (tmp) { try { (await import('node:fs')).rmSync(tmp, { force: true }); } catch {} }
+  // ANIM6：动图/表情包取 6 帧拼 3 列 × 2 行静图（模型看不了循环动画）
+  async function flattenAnimated(buffer, mime) {
+    if (!buffer || !/gif|webp|apng/i.test(String(mime || ''))) return null;
+    let tmp = '';
+    const tmpFiles = [];
+    try {
+      const os = await import('node:os');
+      const fs = await import('node:fs');
+      const pathMod = await import('node:path');
+      tmp = pathMod.join(os.tmpdir(), 'anim-' + Date.now() + '-' + process.pid + '.gif');
+      fs.writeFileSync(tmp, buffer);
+      let duration = 0;
+      try {
+        const probe = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', tmp], { encoding: 'utf8', timeout: 15000 });
+        duration = Number(String(probe).trim()) || 0;
+      } catch {}
+      let frameCount = 0;
+      try {
+        const probe2 = execFileSync('ffprobe', ['-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries', 'stream=nb_read_frames', '-of', 'default=nw=1:nk=1', tmp], { encoding: 'utf8', timeout: 20000 });
+        frameCount = Number(String(probe2).trim()) || 0;
+      } catch {}
+      const out = tmp + '.tile.png';
+      tmpFiles.push(out);
+      let filter = '';
+      if (frameCount >= 6) {
+        const idxs = animFrameIndices(frameCount);
+        filter = "select=" + idxs.map((i) => "eq(n\\," + i + ")").join("+") + ",scale=260:-1:flags=lanczos,tile=3x2";
+      } else if (duration > 0) {
+        // 帧数不足 6：按时间重采样（ffmpeg 会复制帧），保证仍是 3×2
+        filter = "fps=" + (6 / duration).toFixed(4) + ",scale=260:-1:flags=lanczos,tile=3x2";
+      }
+      if (filter) {
+        await new Promise((resolve, reject) => {
+          execFile('ffmpeg', ['-y', '-v', 'error', '-i', tmp, '-vf', filter, '-frames:v', '1', out],
+            { timeout: 20000 }, (err) => (err ? reject(err) : resolve()));
+        });
+      } else {
+        const times = animFrameTimes(duration);
+        if (!times.length) return null;
+        for (let idx = 0; idx < times.length; idx += 1) {
+          const fout = tmp + '.f' + idx + '.png';
+          tmpFiles.push(fout);
+          await new Promise((resolve, reject) => {
+            execFile('ffmpeg', ['-y', '-v', 'error', '-ss', String(times[idx]), '-i', tmp, '-frames:v', '1', '-vf', 'scale=260:-1:flags=lanczos', fout],
+              { timeout: 15000 }, (err) => (err ? reject(err) : resolve()));
+          });
+          if (!fs.existsSync(fout) || fs.statSync(fout).size === 0) return null;
+        }
+        const graph = '[0][1][2]hstack=inputs=3[top];[3][4][5]hstack=inputs=3[bot];[top][bot]vstack=inputs=2';
+        const inputs = [];
+        for (let idx = 0; idx < times.length; idx += 1) inputs.push('-i', tmp + '.f' + idx + '.png');
+        await new Promise((resolve, reject) => {
+          execFile('ffmpeg', ['-y', '-v', 'error', ...inputs, '-filter_complex', graph, '-frames:v', '1', out],
+            { timeout: 20000 }, (err) => (err ? reject(err) : resolve()));
+        });
+      }
+      const buf = fs.readFileSync(out);
+      if (!buf || buf.length < 200) return null;
+      return { buffer: buf, mimeType: 'image/png' };
+    } catch (e) {
+      log('[media] 动图取帧失败：' + (e?.message || e));
+      return null;
+    } finally {
+      const fs2 = await import('node:fs');
+      if (tmp) { try { fs2.rmSync(tmp, { force: true }); } catch {} }
+      for (const f of tmpFiles) { try { fs2.rmSync(f, { force: true }); } catch {} }
+    }
   }
-}
 
 // TASK-INPUT #2：超过 8MB 的图先降采样（1600px→960px，JPEG 压缩），仍超限就明确失败。
 async function shrinkImageBuffer(buffer, mime) {
@@ -606,6 +680,7 @@ async function fetchMediaData(mediaList) {
     findCachedMedia,
     stickerFrameSheet,
     flattenAnimated,
+    _flattenAnimated: flattenAnimated,
     shrinkImageBuffer,
     fetchOneBotImage,
     fetchFaceMedia,

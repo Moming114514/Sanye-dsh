@@ -117,6 +117,7 @@ function make(overrides = {}) {
 // 5) 动图抽帧：gif → 拼帧 PNG；非动图直接 null
 {
   const m = make({
+    execFileSync: () => '12',
     execFile: (file, args, opts, cb) => {
       const out = args[args.length - 1];
       const buf = Buffer.alloc(300);
