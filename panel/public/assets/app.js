@@ -3290,18 +3290,27 @@ function humanStatsCard() {
 // ==================== P2-G 入口页：本机 7788 花费面板 ====================
 function pageEntry() {
   const wrap = h('div', {});
-  const btn = h('button', { class: 'btn primary', onclick: () => window.open('http://127.0.0.1:7788/', '_blank') }, '打开');
-  const status = h('span', { class: 'muted', style: 'font-size:12.5px' }, '正在检查本机 7788…');
-  try {
-    fetch('http://127.0.0.1:7788/', { mode: 'no-cors', signal: AbortSignal.timeout(2000) })
-      .then(() => { status.textContent = '本机服务已开（127.0.0.1:7788）'; })
-      .catch(() => { btn.disabled = true; btn.classList.add('disabled'); status.textContent = '本机服务没开，双击桌面「看我会话花费」'; });
-  } catch (e) { btn.disabled = true; status.textContent = '本机服务没开，双击桌面「看我会话花费」'; }
-  wrap.append(h('div', { class: 'card' }, [
-    h('div', { class: 'card-h' }, '我的花费（本机）'),
-    h('div', { style: 'font-size:13px;line-height:1.7' }, '看我和 DSH 每次对话花了多少；跑在你电脑上（127.0.0.1:7788）。'),
-    h('div', { style: 'margin-top:8px;display:flex;gap:10px;align-items:center' }, [btn, status]),
-  ]));
+  wrap.append(h('div', { class: 'card muted', style: 'font-size:12.5px' }, '这些是服务器本机地址，手机上打不开。'));
+  const cards = [
+    { t: '我的花费（本机）', d: '看我和 DSH 每次对话花了多少；跑在你电脑上（127.0.0.1:7788）。', u: 'http://127.0.0.1:7788/', local: true },
+    { t: '服务器 DSH', d: 'DSH Web 主界面，跑在服务器本机（127.0.0.1:3080）。', u: 'http://127.0.0.1:3080/' },
+    { t: '桥接控制台', d: 'QQ 桥接的 HTTP 控制台，调试接口用（127.0.0.1:3100）。', u: 'http://127.0.0.1:3100/' },
+    { t: 'NapCat 面板', d: 'NapCat WebUI，登录/看连接状态（127.0.0.1:6099）。', u: 'http://127.0.0.1:6099/' },
+  ];
+  for (const c of cards) {
+    const btn = h('button', { class: 'btn primary', onclick: () => window.open(c.u, '_blank') }, '打开');
+    const status = h('span', { class: 'muted', style: 'font-size:12.5px' }, '正在检查…');
+    try {
+      fetch(c.u, { mode: 'no-cors', signal: AbortSignal.timeout(2000) })
+        .then(() => { status.textContent = c.local ? '服务已开' : '可达'; })
+        .catch(() => { btn.disabled = true; btn.classList.add('disabled'); status.textContent = c.local ? '本机服务没开，双击桌面「看我会话花费」' : '当前不可达'; });
+    } catch (e) { btn.disabled = true; status.textContent = '当前不可达'; }
+    wrap.append(h('div', { class: 'card' }, [
+      h('div', { class: 'card-h' }, c.t),
+      h('div', { style: 'font-size:13px;line-height:1.7' }, c.d),
+      h('div', { style: 'margin-top:8px;display:flex;gap:10px;align-items:center' }, [btn, status]),
+    ]));
+  }
   wrap.append(h('div', { class: 'card muted', style: 'font-size:12.5px' }, '其它入口：群规则、决策记录、花费、插件清单都在左侧导航；旧的独立页面收在「维护」。'));
   return wrap;
 }
