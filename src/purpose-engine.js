@@ -2022,6 +2022,7 @@ export function buildPurposePrompt({
   lines.push('【主动找主人 · 目的回合】');
   lines.push(`现在是 ${localDateKey(now)} ${clockText(clock.getHours(), clock.getMinutes())}（周${week}）。没有人叫你，也不是在回复谁——这是你自己想找${owner}说话的一刻。`);
   lines.push('');
+  lines.push('主动开口时只说观察到的具体事或问一句具体的，不要讲你的思考过程（「我把…捋了一遍」这类）。');
 
   // 驱动状态不是「心情报告」，只是告诉她此刻更容易被什么打动。
   const driveQuery = normalizeDrives(drives);
