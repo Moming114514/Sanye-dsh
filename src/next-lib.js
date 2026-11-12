@@ -161,15 +161,22 @@ export function setAlert(patch) {
 export function reportState() { return readJson(REPORT_FILE, {}); }
 export function markReported(day) { writeJson(REPORT_FILE, { day, at: Date.now() }); }
 
-export function fmtReport({ day, cost, cap, study, qzone, msgs, stickers }) {
-  const m = [];
-  m.push(`【今日小结】${day}`);
-  if (cost != null) m.push(`花费 ${cost.toFixed(2)} 元（额度 ${cap}）`);
-  if (msgs != null) m.push(`聊天 ${msgs} 条`);
-  if (study) m.push(`学 B站：${study}`);
-  if (qzone) m.push(`空间：${qzone}`);
-  if (stickers) m.push(`表情：${stickers}`);
-  return m.join('\n');
+export function fmtReport({ day, cost, cap, study, qzone, msgs, stickers, errors }) {
+  const money = Number(cost || 0);
+  const yuan = Math.floor(money);
+  const jiao = Math.round((money - yuan) * 10);
+  let line = '今天花了 ' + yuan + ' 块' + (jiao ? ' ' + jiao : '');
+  if (cap != null) {
+    const left = Math.max(0, Math.round((Number(cap) - money) * 10) / 10);
+    line += '，额度还剩 ' + left + ' 块';
+  }
+  if (msgs != null) line += '，聊了 ' + Number(msgs) + ' 句';
+  if (study) line += '，顺手学了 ' + study;
+  line += '。';
+  const lines = [line];
+  const errs = Number(errors || 0);
+  if (errs > 0) lines.push('有个工具报错 ' + errs + ' 次。');
+  return lines.join('\n');
 }
 
 export { mdhm, hhmm };

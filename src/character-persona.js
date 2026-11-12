@@ -137,6 +137,7 @@ export function characterPaths(id) {
     persona: path.join(dir, 'persona.md'),
     personaDaily: path.join(dir, 'persona.daily.md'),
     personaTone: path.join(dir, 'persona.tone.md'),
+    personaLearned: path.join(dir, 'persona.learned.md'),
     personaScenesDir: path.join(dir, 'persona.scenes'),
     personaScenes: {
       'qq-group': path.join(dir, 'persona.scenes', 'qq-group.md'),
@@ -221,7 +222,9 @@ export function readPersonaLayerText(kind = 'core', scene = '') {
     ? layers.daily
     : kind === 'scene'
       ? (layers.scenes?.[scene] || '')
-      : kind === 'tone' // TONE_PATCH：0.8.x 漏了 tone 分支，会把语气层当成核心
+      : kind === 'learned'
+        ? layers.learned
+        : kind === 'tone' // TONE_PATCH：0.8.x 漏了 tone 分支，会把语气层当成核心
         ? layers.tone
         : layers.core;
   try { return file ? fs.readFileSync(file, 'utf8') : ''; } catch { return ''; }
@@ -237,6 +240,7 @@ export function activePersonaLayers() {
     core: p.persona,
     daily: p.personaDaily,
     tone: p.personaTone,
+    learned: p.personaLearned,
     scenesDir: p.personaScenesDir,
     scenes: p.personaScenes,
   };
