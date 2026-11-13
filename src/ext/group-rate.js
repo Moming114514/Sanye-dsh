@@ -1,5 +1,4 @@
-// 群发言频率：每个群单独一档（保守 / 正常 / 活跃），控成本和话痨程度。
-// 只管「她自己被叫醒接话」的次数；你手动指挥、管理员指令、学说法任务不占额度。
+// 群发言频率：count 只由「真的发出去」增加；wakeGate 只记 lastAt（尝试），不记次数。
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -17,6 +16,15 @@ let cache = { sig: '', data: null };
 // D-1：按东八区日期跨天（UTC 会在北京时间 08:00 才翻篇，导致上午还算昨天）
 const today = () => new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
 const hhmm = (ts) => { try { return new Date(Number(ts) || 0).toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false }); } catch { return '--:--'; } };
+
+const rec = (v = {}) => ({
+  level: v.level || 'normal',
+  count: Number(v.count || 0),
+  lastAt: Number(v.lastAt || 0),
+  lastSentAt: Number(v.lastSentAt || 0),
+  custom: v.custom || null,
+});
+const blank = (v = {}) => ({ ...rec(v), count: 0, lastAt: 0, lastSentAt: 0 });
 
 // 绕过缓存直接读盘：跨天重置必须拿磁盘上的最新版本，否则会覆盖面板刚写的 custom
 function readDisk() {
@@ -42,12 +50,10 @@ function readAll() {
   if (sig === cache.sig && cache.data) return cache.data;
   let data = readDisk();
   if (data.day !== today()) {
-    // E-1：重置前强制重读磁盘，保留 level/custom，只清 count/lastAt
+    // E-1：重置前强制重读磁盘，保留 level/custom，只清 count/lastAt/lastSentAt
     const fresh = readDisk();
     const groups = {};
-    for (const [gid, v] of Object.entries(fresh.groups)) {
-      groups[gid] = { ...v, level: v.level || 'normal', count: 0, lastAt: 0, custom: v.custom || null };
-    }
+    for (const [gid, v] of Object.entries(fresh.groups)) groups[gid] = blank(v);
     data = { day: today(), groups };
     try { writeAll(data); } catch {}
     try { const st2 = fs.statSync(FILE); sig = `${st2.mtimeMs}:${st2.size}`; } catch { sig = ''; }
@@ -84,6 +90,7 @@ export function groupRates() {
       level: lv,
       count: Number(v?.count || 0),
       lastAt: Number(v?.lastAt || 0),
+      lastSentAt: Number(v?.lastSentAt || 0),
       ...base,
       maxPerDay: cu?.perDay ? Number(cu.perDay) : base.maxPerDay,
       minGapMs: cu?.minGapMin ? Number(cu.minGapMin) * 60000 : base.minGapMs,
@@ -96,7 +103,7 @@ export function setGroupCustom(gid, patch) { // CUSTOM_RATE：每群可单独设
   const id = String(gid || '').replace(/\D/g, '');
   if (!id) throw new Error('群号不对');
   const d = readAll();
-  const cur = d.groups[id] || { level: 'normal', count: 0, lastAt: 0 };
+  const cur = d.groups[id] || rec();
   const minGapMin = Math.max(0, Math.round(Number(patch?.minGapMin ?? cur.custom?.minGapMin ?? 0)));
   const perDay = Math.max(1, Math.round(Number(patch?.perDay ?? cur.custom?.perDay ?? 40)));
   cur.custom = { minGapMin, perDay };
@@ -110,20 +117,32 @@ export function setGroupLevel(gid, level) {
   if (!id) throw new Error('群号不对');
   if (!LEVELS[level]) throw new Error('档位只能是 quiet / normal / active');
   const d = readAll();
-  d.groups[id] = { ...(d.groups[id] || {}), level, count: Number(d.groups[id]?.count || 0), lastAt: Number(d.groups[id]?.lastAt || 0) };
+  d.groups[id] = { ...rec(d.groups[id] || {}), level };
   writeAll(d);
   return d.groups[id];
 }
 
-// 记账：这次放行了就 +1
-function bump(gid) {
+// 只记「尝试唤醒」的时间：用于 minGap，不增加次数
+function markAttempt(gid, now) {
   const d = readAll();
   const id = String(gid);
-  const cur = d.groups[id] || { level: 'normal', count: 0, lastAt: 0 };
-  cur.count = Number(cur.count || 0) + 1;
-  cur.lastAt = Date.now();
+  const cur = { ...rec(d.groups[id] || {}) };
+  cur.lastAt = Number(now) || Date.now();
   d.groups[id] = cur;
   writeAll(d);
+}
+
+// 真的发出去一条才 +1（bridge 在 qq-sent 落盘的同一处调用）
+export function noteSent(gid, nowArg) {
+  const id = String(gid || '').replace(/\D/g, '');
+  if (!id) throw new Error('群号不对');
+  const d = readAll(); // 先过跨天重置
+  const cur = { ...rec(d.groups[id] || {}) };
+  cur.count = Number(cur.count || 0) + 1;
+  cur.lastSentAt = Number(nowArg) || Date.now();
+  d.groups[id] = cur;
+  writeAll(d);
+  return cur.count;
 }
 
 export default {
@@ -137,10 +156,11 @@ export default {
       return 'rate:none';
     }
   },
-  wakeGate({ key, reason, isOwner }) {
+  wakeGate({ key, reason, isOwner, now: nowArg }) {
     const k = String(key || '');
     if (!k.startsWith('group:')) return true;
     const why = String(reason || '');
+    const now = Number(nowArg) || Date.now();
     // 这些不占群额度
     if (why === 'manual' || why === 'admin' || /style-learn/.test(why)) return true;
     // 主人直呼不占群额度（2026-11-06：主人的话被群频率挡了）
@@ -157,20 +177,19 @@ export default {
     const st = readAll().groups[gid] || {};
     const count = Number(st.count || 0);
     const lastAt = Number(st.lastAt || 0);
-    const now = Date.now();
     const cu = st.custom || null; // CUSTOM_RATE
     const maxPerDay = cu?.perDay ? Number(cu.perDay) : cfg.maxPerDay;
     const minGapMs = cu?.minGapMin ? Number(cu.minGapMin) * 60000 : cfg.minGapMs;
     if (count >= maxPerDay) {
       // D-1：被拦时把「当前 count / 上限 / 最近一次」都写出来，面板和日志能对上
-      return { allow: false, reason: `[频繁度] 跳过唤醒 ${k}（${why}）：今天已 ${count}/${maxPerDay} 次，最近一次 ${lastAt ? hhmm(lastAt) : '无'}，明天 0 点重置` };
+      return { allow: false, reason: `[频繁度] 跳过唤醒 ${k}（${why}）：今天已 ${count}/${maxPerDay} 句，最近一次 ${lastAt ? hhmm(lastAt) : '无'}，明天 0 点重置` };
     }
     if (lastAt && now - lastAt < minGapMs) {
       const waitMin = Math.ceil((minGapMs - (now - lastAt)) / 60000);
       const gapMin = Math.max(1, Math.round(minGapMs / 60000));
-      return { allow: false, reason: `[频繁度] 跳过唤醒 ${k}（${why}）：当前 ${count}/${maxPerDay} 次，最近一次 ${hhmm(lastAt)}，最小间隔 ${gapMin} 分钟，还要等 ${waitMin} 分钟` };
+      return { allow: false, reason: `[频繁度] 跳过唤醒 ${k}（${why}）：今天已 ${count}/${maxPerDay} 句，最近一次 ${hhmm(lastAt)}，最小间隔 ${gapMin} 分钟，还要等 ${waitMin} 分钟` };
     }
-    bump(gid);
+    markAttempt(gid, now);
     return true;
   },
   routes: [

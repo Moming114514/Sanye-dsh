@@ -103,7 +103,7 @@ import { decideReplyTarget } from './ext/reply-target.js'; // G2_REPLY_TARGET_PA
 import { isMuted } from './ext/mute.js'; // SPEAK_POLICY_PATCH
 import { isLearnGroup, lastSpeakerAt } from './ext/learnmode.js'; // SPEAK_POLICY_PATCH
 import { ecoForGroup, ecoState } from './ext/economy.js'; // SPEAK_POLICY_PATCH
-import { groupRates } from './ext/group-rate.js'; // SPEAK_POLICY_PATCH
+import { groupRates, noteSent } from './ext/group-rate.js'; // SPEAK_POLICY_PATCH / GROUP_RATE_SENT
 import { coolUntil as safeCoolUntil } from './ext/safe-talk.js'; // SPEAK_POLICY_PATCH
 import { ownerOnlyGroupAllowed } from './ext/owner-only.js'; // SPEAK_POLICY_PATCH
 
@@ -314,6 +314,17 @@ const pokeMerger = createPokeMerger({ stateDir: DSH_STATE_DIR });
 const largeSampler = createLargeSampler({ stateDir: DSH_STATE_DIR, log });
 const groupDigest = createGroupDigest({ stateDir: DSH_STATE_DIR, log });
 const sentLog = createSentLog({ stateDir: DSH_STATE_DIR, log });
+// GROUP_RATE_SENT：群消息只有真的落进 qq-sent 才计一条；失败只记日志
+const _sentAppendBase = sentLog.append.bind(sentLog);
+sentLog.append = (rec) => {
+  try {
+    const _k = String(rec?.key || '');
+    if (_k.startsWith('group:')) noteSent(_k.slice('group:'.length));
+  } catch (e) {
+    try { log('[频繁度] 发送计数失败：' + String((e && e.message) || e)); } catch {}
+  }
+  return _sentAppendBase(rec);
+};
 const recallLog = createRecallLog({ stateDir: DSH_STATE_DIR, log });
 // 待发唤醒是否允许沉默：只存在内存里，不写进 socialV2 状态。
 const pendingWakeNoSilent = new Map();

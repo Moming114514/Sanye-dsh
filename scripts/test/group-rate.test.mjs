@@ -39,7 +39,7 @@ const deny = (r) => r === false || (r && r.allow === false);
 {
   const r = rate.wakeGate({ key: `group:${GID}`, reason: 'anyMessage', isOwner: false });
   assert.ok(deny(r), '普通消息满额应仍被拦');
-  assert.match(String(r.reason || ''), /今天已 150\/150 次/);
+  assert.match(String(r.reason || ''), /今天已 150\/150 句/);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).groups[GID].count, 150);
 }
 
