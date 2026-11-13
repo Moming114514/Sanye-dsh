@@ -64,6 +64,7 @@ import { createTokenGuard } from './lib/tokens.js'; // R2
 import { createClosureClassifier } from './lib/closure.js'; // R3
 import { buildLearnedBlock } from './lib/learned.js'; // LEARNED
 import { ruleRetrieve } from './lib/rule-retrieve.js'; // RULES
+import { pickStyle } from './lib/style-bank.js'; // STYLE_BANK
 import { createMediaFetch, ANIMATED_VIEW_HINT, isAnimatedMediaEntry } from './lib/media.js'; // R4
 import { createVoice } from './lib/voice.js'; // R5
 import { createSendGuard } from './lib/send-guard.js'; // R6
@@ -13381,6 +13382,8 @@ const toolJsonRetry = new Map(); // TOOLJSON_RETRY_PATCH // key -> { qq, at }
     const memoryCardText = memoryCardPromptBlock();
     const learnedLine = buildLearnedBlock(readPersonaLayerText('learned'), cfg.socialV2?.learned || {});
     const rulesLine = ruleRetrieve({ text: lastMsg ? String(lastMsg.text || lastMsg.plain || '') : '', cfg });
+    // STYLE_BANK：按最后一句挑一套语气参考（只给例子，不照抄）
+    const styleLine = pickStyle(lastMsg ? String(lastMsg.text || lastMsg.plain || '') : '', cfg);
     const memoryCardLine = memoryCardText ? `${memoryCardText}\n\n` : '';
     // RELMEM_V2_PATCH：把「按这句挑出来的旧记忆」接进真实唤醒（原先只挂在 roleHint 上，真实唤醒路径不走）
     let relMemLine = '';
@@ -13404,7 +13407,7 @@ const toolJsonRetry = new Map(); // TOOLJSON_RETRY_PATCH // key -> { qq, at }
       + stickerTodoBlock + walletLine + tokenGuardLine
       + statusLine + wakeLine + memoryLine + participationLine + fishGuardLine + stickerMatchLine + mediaRuleLine
       /* CACHEORDER2: 易变段必须在末尾，新增易变段请追加到此处 */
-      + closureLine + replyLine + biliLine + rulesLine + relMemLine + speakLine;
+      + closureLine + replyLine + biliLine + rulesLine + styleLine + relMemLine + speakLine;
     lastWakePromptMeta = {
       role: roleLine.length,
       identity: identityLine.length,
