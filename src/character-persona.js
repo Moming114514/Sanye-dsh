@@ -138,6 +138,7 @@ export function characterPaths(id) {
     personaDaily: path.join(dir, 'persona.daily.md'),
     personaTone: path.join(dir, 'persona.tone.md'),
     personaLearned: path.join(dir, 'persona.learned.md'),
+    personaCoreGroup: path.join(dir, 'persona.core.group.md'),
     personaScenesDir: path.join(dir, 'persona.scenes'),
     personaScenes: {
       'qq-group': path.join(dir, 'persona.scenes', 'qq-group.md'),
@@ -224,6 +225,8 @@ export function readPersonaLayerText(kind = 'core', scene = '') {
       ? (layers.scenes?.[scene] || '')
       : kind === 'learned'
         ? layers.learned
+        : kind === 'groupCore'
+          ? layers.groupCore
         : kind === 'tone' // TONE_PATCH：0.8.x 漏了 tone 分支，会把语气层当成核心
         ? layers.tone
         : layers.core;
@@ -241,6 +244,7 @@ export function activePersonaLayers() {
     daily: p.personaDaily,
     tone: p.personaTone,
     learned: p.personaLearned,
+    groupCore: p.personaCoreGroup,
     scenesDir: p.personaScenesDir,
     scenes: p.personaScenes,
   };

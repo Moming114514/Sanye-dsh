@@ -55,7 +55,7 @@ function section(id, label, text) {
  * @param {string} [opts.sceneId] 场景 ID（用于标题）
  */
 export function composePersonaLayers({
-  core = '', scene = '', daily = '', tone = '', identity = '', personaMode = 'full', mode = 'v2', maxChars = 6000, sceneId = '',
+  core = '', scene = '', daily = '', tone = '', identity = '', groupCore = '', personaMode = 'full', mode = 'v2', maxChars = 6000, sceneId = '',
 } = {}) {
   const budget = Math.max(0, Math.round(Number(maxChars) || 0));
   const toneText = selectRoleText(tone, mode);
@@ -64,6 +64,11 @@ export function composePersonaLayers({
   // tone 模式不加载核心；只有旧角色既没有语气也没有场景/日常时，才回退核心，避免“没卡”。
   const identityText = String(identity ?? '').trim();
   const identitySection = identityText ? [section('identity', '身份底座', identityText)] : [];
+  // GROUP_CORE：群聊（tone 模式）在身份底座之后、语气之前插一段精简群核心；私聊与 full 模式不受影响。
+  const groupCoreText = String(groupCore ?? '').trim();
+  const groupCoreSection = groupCoreText && personaMode === 'tone' && sceneId === 'qq-group'
+    ? [section('group-core', '群里怎么待着', groupCoreText)]
+    : [];
   // tone 模式只在「确实写了语气层」时才省掉核心：
   //   · 未拆分（只有 persona.md）→ 必须注入核心，否则只剩身份底座、人设正文全丢；
   //   · 只拆了日常/场景、没写语气 → 也注入核心（语气层才是核心的替代品）；
@@ -72,13 +77,14 @@ export function composePersonaLayers({
   const coreSection = useToneOnly ? [] : [section('core', '人格核心', selectRoleText(core, mode))];
   const selected = [
     ...identitySection,
+    ...groupCoreSection,
     ...coreSection,
     section('tone', '人格语气', toneText),
     section('scene', `场景人格${PERSONA_SCENE_LABELS[sceneId] ? `｜${PERSONA_SCENE_LABELS[sceneId]}` : ''}`, sceneText),
     section('daily', '人格日常', dailyText),
   ].filter((x) => x.text);
 
-  const counts = { identity: 0, core: 0, tone: 0, scene: 0, daily: 0 };
+  const counts = { identity: 0, groupCore: 0, core: 0, tone: 0, scene: 0, daily: 0 };
   const omitted = [];
   if (!selected.length && personaMode === 'tone' && String(core ?? '').trim()) {
     const fallback = selectRoleText(core, mode);

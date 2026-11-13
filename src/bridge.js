@@ -11856,8 +11856,12 @@ const fishGroupNames = new Map(); // groupId -> group_name（'' = 查不到）
     const daily = readPersonaLayerText('daily');
     const tone = readPersonaLayerText('tone');
     const identity = personaIdentityText();
+    // GROUP_CORE_PATCH：群聊且 tone 模式时读 persona.core.group.md（config 可关）
+    const groupCore = sceneId === 'qq-group' && personaMode === 'tone' && cfg?.socialV2?.groupCore?.enabled !== false
+      ? readPersonaLayerText('groupCore')
+      : '';
     const composed = composePersonaLayers({
-      core, scene, daily, tone, identity, personaMode, mode, maxChars: roleInjectMaxChars, sceneId,
+      core, scene, daily, tone, identity, groupCore, personaMode, mode, maxChars: roleInjectMaxChars, sceneId,
     });
     // LANGSPEC_PATCH：英文「说话规格」骨架（结构用英文更省更硬），语气与例子仍走中文层
     const langStyle = String(cfg?.role?.langStyle || 'mixed');
@@ -11944,8 +11948,10 @@ const fishGroupNames = new Map(); // groupId -> group_name（'' = 查不到）
     } catch { return ''; }
   }
 
-  function currentRoleHint(key = '', personaMode = 'full') {
-    return roleHintForMode('v1', key, personaMode);
+  // GROUP_TONE：群聊走 tone 装配（identity + 场景 + 日常 + 语气 + 精简核心），私聊仍 full
+  function currentRoleHint(key = '', personaMode = '') {
+    const pm = personaMode || (String(key).startsWith('group:') ? 'tone' : 'full');
+    return roleHintForMode('v1', key, pm);
   }
 
   // ── 最近聊天上下文（chat 模式）────────────────────────────────────────────
@@ -12335,7 +12341,7 @@ const toolJsonRetry = new Map(); // TOOLJSON_RETRY_PATCH // key -> { qq, at }
 
   function currentRoleHintV2(key = '', personaMode = 'full') {
     // 先按 〔二代〕/〔一代〕 标记筛小节；下面的逐行过滤只是给「没标记的老卡片」兜底。
-    const raw = roleHintForMode('v2', key, personaMode);
+    const raw = roleHintForMode('v2', key, personaMode || (String(key).startsWith('group:') ? 'tone' : 'full'));
     if (!raw) return '';
     // 一代仿真模式专用指令整行过滤，避免污染二代工具协议。
     // 用 role-card.js 导出的那份（文件顶部已 import）：这里原先又抄了一份同源正则，
