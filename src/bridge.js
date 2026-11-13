@@ -63,6 +63,7 @@ import { createTokenLedger } from './token-ledger.js';
 import { createTokenGuard } from './lib/tokens.js'; // R2
 import { createClosureClassifier } from './lib/closure.js'; // R3
 import { buildLearnedBlock } from './lib/learned.js'; // LEARNED
+import { ruleRetrieve } from './lib/rule-retrieve.js'; // RULES
 import { createMediaFetch, ANIMATED_VIEW_HINT, isAnimatedMediaEntry } from './lib/media.js'; // R4
 import { createVoice } from './lib/voice.js'; // R5
 import { createSendGuard } from './lib/send-guard.js'; // R6
@@ -13361,6 +13362,7 @@ const toolJsonRetry = new Map(); // TOOLJSON_RETRY_PATCH // key -> { qq, at }
     // 二代不自动注入完整角色卡，但记忆卡必须每轮都在：否则她记不起和主人的事。
     const memoryCardText = memoryCardPromptBlock();
     const learnedLine = buildLearnedBlock(readPersonaLayerText('learned'), cfg.socialV2?.learned || {});
+    const rulesLine = ruleRetrieve({ text: lastMsg ? String(lastMsg.text || lastMsg.plain || '') : '', cfg });
     const memoryCardLine = memoryCardText ? `${memoryCardText}\n\n` : '';
     // RELMEM_V2_PATCH：把「按这句挑出来的旧记忆」接进真实唤醒（原先只挂在 roleHint 上，真实唤醒路径不走）
     let relMemLine = '';
@@ -13380,11 +13382,11 @@ const toolJsonRetry = new Map(); // TOOLJSON_RETRY_PATCH // key -> { qq, at }
       : '';
     const base = roleLine + personaV2Line + identityLine + provenanceLine + adminLine
       + tokenLine + antiAiLine + proactiveLine + stickerLine + preSleepLine
-      + learnedLine + memoryCardLine + initialPromptLine
+      + (cfg.socialV2?.rules?.enabled === false ? learnedLine : '') + memoryCardLine + initialPromptLine
       + stickerTodoBlock + walletLine + tokenGuardLine
       + statusLine + wakeLine + memoryLine + participationLine + fishGuardLine + stickerMatchLine + mediaRuleLine
       /* CACHEORDER2: 易变段必须在末尾，新增易变段请追加到此处 */
-      + closureLine + replyLine + biliLine + relMemLine + speakLine;
+      + closureLine + replyLine + biliLine + rulesLine + relMemLine + speakLine;
     lastWakePromptMeta = {
       role: roleLine.length,
       identity: identityLine.length,
