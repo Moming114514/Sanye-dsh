@@ -16,6 +16,7 @@ store.appendRule({ type: '安慰', text: '先接住情绪再讲道理', keys: []
 store.appendRule({ type: '被纠正', text: '被纠正时先认再改', keys: [], examples: ['别这样说'] });
 store.appendRule({ type: '工具报错', text: '工具失败别念错误原文', keys: ['报错'], examples: [] });
 store.appendRule({ type: '通用', text: '太长的规则要被截断测试'.repeat(30), keys: ['超长'], examples: [] });
+store.appendRule({ type: '安慰', text: '听到住院先问情况，别急着安慰', keys: ['住院'], examples: [] });
 
 // 1) keys 命中
 let out = ruleRetrieve({ text: '这里要检讨一下吗', cfg: cfgOn });
@@ -34,12 +35,16 @@ if (out !== '') fail('disabled should be empty');
 out = ruleRetrieve({ text: '超长规则来了', cfg: cfgOn });
 if (!out.includes('太长')) fail('long rule chosen');
 if (out.length > 300) fail('not truncated: ' + out.length);
-// 6) hits 自增
+// 6) 安慰类规则命中「我妈住院了」，且输出 ≤300 字
+out = ruleRetrieve({ text: '我妈住院了', cfg: cfgOn });
+if (!out.includes('听到住院先问情况')) fail('comfort rule missed');
+if (out.length > 300) fail('comfort out too long: ' + out.length);
+// 7) hits 自增
 const before = store.loadRules().find((r) => r.text === '别做自我检讨');
 ruleRetrieve({ text: '检讨', cfg: cfgOn });
 const after = store.loadRules().find((r) => r.text === '别做自我检讨');
 if (!(Number(after.hits) > Number(before.hits))) fail('bumpHits');
-// 7) 缺失目录返回空，不抛
+// 8) 缺失目录返回空，不抛
 process.env.SURFCORE_STATE_DIR = path.join(tmp, 'nope');
 if (ruleRetrieve({ text: '检讨', cfg: cfgOn }) !== '') fail('missing dir');
 

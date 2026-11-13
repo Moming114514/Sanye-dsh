@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// RULES-MIGRATE：把 persona.learned.md 与 owner-teach.json 转进 state/rules.jsonl（幂等）。
+// RULES-MIGRATE：把 persona.learned.md 转进 state/rules.jsonl（幂等）。
+// 注意：owner-teach 的「句对」迁移由 owner-teach 自身负责（它的 promptBlock 单独注入），不要在这里做。
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -32,27 +33,8 @@ function parseLearned(file) {
   } catch { return []; }
 }
 
-function parseTeach(file) {
-  if (!fs.existsSync(file)) return [];
-  try {
-    const d = JSON.parse(fs.readFileSync(file, 'utf8'));
-    const items = Array.isArray(d) ? d : (Array.isArray(d.items) ? d.items : []);
-    return items
-      .map((it) => ({
-        text: String(it.better || it.why || it.text || '').trim(),
-        wrong: String(it.wrong || it.example || '').trim(),
-      }))
-      .filter((x) => x.text);
-  } catch { return []; }
-}
-
 const existing = new Set(loadRules().map((r) => String(r.text).trim()));
-const learned = parseLearned(findLearned());
-const taught = parseTeach(path.join(stateDir, 'owner-teach.json'));
-const plan = [
-  ...learned.map((text) => ({ type: '通用', text, keys: [], examples: [] })),
-  ...taught.map((x) => ({ type: '被纠正', text: x.text, keys: [], examples: x.wrong ? [x.wrong] : [] })),
-];
+const plan = parseLearned(findLearned()).map((text) => ({ type: '通用', text, keys: [], examples: [] }));
 
 let added = 0;
 let skipped = 0;
