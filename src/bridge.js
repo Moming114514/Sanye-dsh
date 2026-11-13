@@ -88,11 +88,12 @@ import { registerMiscRead } from './console/routes/misc-read.js'; // R9-5
 import { registerAgentRead } from './console/routes/agent-read.js'; // R9-6
 import { registerVoiceRead } from './console/routes/voice-read.js'; // R9-7
 import {
-  appendMemoryInboxEvent, looksNoteworthyMessage, resolveMemoryCardPaths, loadMemoryCard, saveMemoryCardOutputs, touchMemories } from './memory-card.js';
+  appendMemoryInboxEvent, looksNoteworthyMessage, resolveMemoryCardPaths, loadMemoryCard, saveMemoryCardOutputs, touchMemories, addMemoryRecord } from './memory-card.js';
 import { scopedMemoryText } from './ext/memory-scope.js'; // MEMSCOPE_PATCH
 import { fuzzyRecallFiles } from './recall-vec.js'; // RECALL_FUZZY_PATCH
 import { isSidecarTask, buildSidecarPrompt } from './ext/sidecar-task.js'; // SIDECAR_PATCH
 import { extDispatchRoute, extPromptBlocks, extStateKey, extWakeGate, extAfterSend, extOnGroupMessage, extOnPrivateMessage, extList, extManifests, decisionMarkOutcome } from './ext/index.js'; // EXT_PATCH
+import createTalkDigest from './ext/talk-digest.js'; // TALK_DIGEST_EXT
 import { handleWrite as groupPolicyWrite } from './ext/group-policy.js'; // P2-1 群规则单一事实源（enabled=false 时无副作用）
 import { isEnabled as groupPolicyEnabled, set as groupPolicySet, project as groupPolicyProject } from './ext/group-policy.js'; // ATTNSET_PATCH
 import { touchActiveWindow, clearActiveWindow, isActiveWindowExit } from './ext/active-window.js'; // D-3 ACTIVE_WINDOW
@@ -12173,6 +12174,17 @@ const toolJsonRetry = new Map(); // TOOLJSON_RETRY_PATCH // key -> { qq, at }
   const styleLearnCfgNow = () => styleLearn.styleLearnCfgNow();
   try { setInterval(() => { void styleLearn.tick(); }, 60 * 1000); } catch {}
   try { setInterval(() => { styleLearn.tickCandidates(); }, 30 * 60 * 1000); } catch {}
+
+  // TALK_DIGEST_EXT：每天 23:50 把谈心片段归档进记忆卡（失败用本地兜底）
+  const talkDigest = createTalkDigest({
+    cfg,
+    log,
+    memory: { addMemoryRecord },
+    save: (card) => saveMemoryCardOutputs(MEMORY_CARD_PATHS, card, cfg.memoryCard || {}),
+    getCard: () => loadMemoryCard(MEMORY_CARD_PATHS),
+  });
+  try { setInterval(() => { talkDigest.tick().catch((e) => log('[谈心归档] tick 失败：' + String(e?.message || e))); }, 60 * 1000); } catch {}
+  log('[谈心归档] 已启动（23:50）');
 
   // GITHUB_LEARN_EXT：每周从 GitHub 高星项目学 3 条做法（替代 B 站视频）
   const githubLearn = createGithubLearn({

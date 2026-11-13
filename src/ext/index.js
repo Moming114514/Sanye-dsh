@@ -30,6 +30,7 @@ import * as modOwnerTeach from './owner-teach.js'; // 主人教的说法（OWNER
 import * as modAdviceCapture from './advice-capture.js'; // 建议收集（ADVICE_PATCH）
 import * as modPeople from './people.js'; // 人群档案（PEOPLE_PATCH）
 import * as modUtterances from './utterances.js'; // 她说的话（UTTER_PATCH）
+import * as modTalkDigest from './talk-digest.js'; // 谈心归档（每天 23:50）
 
 // 注册顺序 = 没有 manifest 时的兜底顺序（与迁移前一致，保证行为不变）
 const MODULES = [
@@ -54,6 +55,13 @@ const MODULES = [
   { name: 'stickers', mod: modStickers },
 ];
 
+// 不参与「MODULES 位置 × 10」的附加模块：manifest 自带 order，装配时追加在 MODULES 之后。
+// talk-digest 的 175 是未被占用的槽位（紧随 stickers 170）；hooks 为空，不影响提示词注入顺序。
+const EXTRA_MODULES = [
+  // talk-digest 不需要钩子，实例只是为了让 extList()/插件清单能列出它；bridge 会另建一份带依赖的实例。
+  { name: 'talk-digest', mod: modTalkDigest, factory: (create) => create({}) },
+];
+
 function instanceOf(entry) {
   const d = entry.mod.default ?? entry.mod;
   if (!entry.factory) return d;
@@ -74,7 +82,7 @@ function assemble() {
   const problems = [];
   const missing = [];
   const rows = [];
-  MODULES.forEach((entry, i) => {
+  [...MODULES, ...EXTRA_MODULES].forEach((entry, i) => {
     const ext = instanceOf(entry);
     const fallback = (i + 1) * 10;
     if (!ext) { problems.push(`${entry.name}: 实例为空，已跳过`); return; }
@@ -92,7 +100,7 @@ function assemble() {
     else seen.set(r.order, who);
   }
   rows.sort((a, b) => a.order - b.order);
-  return { rows, problems, missing, total: MODULES.length };
+  return { rows, problems, missing, total: MODULES.length + EXTRA_MODULES.length };
 }
 
 const ASSEMBLED = assemble();
