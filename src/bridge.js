@@ -60,7 +60,7 @@ import {
 import { isOwnerOnlyFrame, canConsumePending, buildQuestionAnswers } from './question-answers.js';
 import { createOwnerAudit } from './owner-audit.js';
 import { createTokenLedger } from './token-ledger.js';
-import { createTokenGuard } from './lib/tokens.js'; // R2
+import { createTokenGuard, sendWakeBlockNotice } from './lib/tokens.js'; // R2
 import { createClosureClassifier } from './lib/closure.js'; // R3
 import { buildLearnedBlock } from './lib/learned.js'; // LEARNED
 import { ruleRetrieve } from './lib/rule-retrieve.js'; // RULES
@@ -10822,6 +10822,7 @@ const fishGroupNames = new Map(); // groupId -> group_name（'' = 查不到）
     if (!preview) {
       const budgetBlock = tokenGuardWakeBlock(key, st, { direct: false });
       if (budgetBlock) {
+        await sendWakeBlockNotice({ tokenWake: budgetBlock, key, sendToQQ, log });
         markPurposeSkip(purposeState, { now, reason: `budget: ${budgetBlock.error}`, nextFireAt: now + 30 * 60 * 1000 });
         savePurposeState();
         log(`[目的] 暂不出发：${budgetBlock.error}`);
@@ -13698,6 +13699,7 @@ function logSpeakActual(key, allow, source, reason) {
       : (isSmallGroupDirectWake(reason) || fishGuardDirectUnread(st) || fishGuardOwnerUnread(st) || Boolean(bypass));
     const tokenWake = tokenGuardWakeBlock(key, st, { direct: directWake });
     if (tokenWake) {
+      await sendWakeBlockNotice({ tokenWake, key, sendToQQ, log });
       logThrottled(`token-guard:${key}`, 10 * 60_000, `[token-guard] 跳过唤醒 ${key}（${reason}）：${tokenWake.error}`);
       if (tokenWake.retryAfterMs > 0 && !st.tokenRetryTimer) {
         const cap = tokenWake.reason === 'day' ? 10 * 60_000 : 60_000;

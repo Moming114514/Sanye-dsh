@@ -5,6 +5,22 @@ import path from 'node:path';
 import { blockMessage, evaluateBudget, localDayKey, readBudget, readDailyUsage } from '../token-budget.js';
 import { evaluateOutbound, evaluateWakeBudget, localDayStart } from '../token-guard.js';
 
+// 被唤醒限额拦住时的兜底说明：纯发送、不唤醒模型。每会话每 6 小时最多一次（由 tokenGuardWakeBlock 判定）。
+export const WAKE_BLOCK_NOTICE_TEXT = '我这边卡住了，等我一下';
+
+export async function sendWakeBlockNotice({ tokenWake = null, key = '', sendToQQ = null, log = () => {} } = {}) {
+  if (!tokenWake || !tokenWake.allowOneNotice) return false;
+  if (typeof sendToQQ !== 'function') return false;
+  try {
+    await sendToQQ(key, WAKE_BLOCK_NOTICE_TEXT);
+    log('[额度] 已发一条兜底说明 ' + key);
+    return true;
+  } catch (e) {
+    log('[额度] 兜底说明发送失败：' + (e?.message ?? e));
+    return false;
+  }
+}
+
 export function createTokenGuard({
   cfg,
   stateDir,
@@ -185,6 +201,31 @@ export function createTokenGuard({
     return result;
   }
 
+  // OWNER_PRIVATE_EXEMPT：主人私聊不受「每日唤醒次数/间隔」限制（花费硬上限仍然生效）。
+  // NOTICE_6H：被唤醒限额拦住时，每会话每 6 小时允许桥接放行 1 条 ≤15 字的说明。
+  const NOTICE_FILE = path.join(STATE_DIR, 'token-notice.json');
+  const NOTICE_GAP_MS = 6 * 60 * 60 * 1000;
+
+  function readNoticeMark() {
+    try { return JSON.parse(fs.readFileSync(NOTICE_FILE, 'utf8')) || {}; } catch { return {}; }
+  }
+
+  function claimOneNotice(key) {
+    try {
+      const at = now();
+      const mark = readNoticeMark();
+      const last = Number(mark?.[key]?.at || 0);
+      if (last && at - last < NOTICE_GAP_MS) return { allowed: false, lastNoticeAt: last };
+      mark[key] = { at };
+      fs.mkdirSync(STATE_DIR, { recursive: true });
+      fs.writeFileSync(NOTICE_FILE, JSON.stringify(mark, null, 2) + '\n', 'utf8');
+      return { allowed: true, lastNoticeAt: at };
+    } catch (error) {
+      log('[token-guard] 说明额度写入失败：' + (error?.message ?? error));
+      return { allowed: false, lastNoticeAt: 0 };
+    }
+  }
+
   function tokenGuardWakeBlock(key, st, { direct = false } = {}) {
     const g = tokenGuardCfg();
     // 额度是独立的（设置页「Token 额度」），不随「Token 防爆破」总开关一起关掉。
@@ -192,6 +233,7 @@ export function createTokenGuard({
     const limits = bridgeBudgetLimits();
     const budget = evaluateBudget(usage, limits, { scopes: ['qq', 'total'] });
     if (budget.blocked) {
+      // 花费硬上限：主人私聊也不放行（这条不豁免）。
       return {
         error: blockMessage(budget.hits, 'Token 额度'),
         retryAfterMs: 0,
@@ -201,8 +243,20 @@ export function createTokenGuard({
       };
     }
     if (g.enabled === false) return null;
+    // 主人私聊：跳过次数/间隔限制，只保留上面的花费硬上限。
+    const exempt = cfg?.socialV2?.tokenGuard?.ownerPrivateExempt !== false;
+    if (exempt && String(key) === `private:${cfg?.ownerQQ}`) return null;
     const r = evaluateWakeBudget({ key, wakeTimes: st?.wakeTimes, now: now(), guard: g, cost: null, direct });
-    return r.blocked ? { error: r.error, retryAfterMs: r.retryAfterMs || 0, reason: r.reason } : null;
+    if (!r.blocked) return null;
+    // 被唤醒限额拦住：每会话每 6 小时给一次「说明一句」的机会。
+    const claim = claimOneNotice(key);
+    return {
+      error: r.error,
+      retryAfterMs: r.retryAfterMs || 0,
+      reason: r.reason,
+      allowOneNotice: claim.allowed,
+      lastNoticeAt: claim.lastNoticeAt,
+    };
   }
 
   function tokenGuardSendBlock(key, st, count = 1, opts = {}) {
