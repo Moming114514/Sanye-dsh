@@ -67,6 +67,7 @@ function freshState() {
     toolErrors: 0,
     roundsToday: 0,
     day: new Date().toISOString().slice(0, 10),
+    lastDecayAt: Date.now(),
     diary: {},
     prefs: { enabled: true, margin: 3, blendGap: 8, blendMax: 3 },
   };
@@ -85,6 +86,7 @@ function readMood() {
     if (!MOOD_BY_ID[j.current]) { j.current = 'calm'; j.since = Date.now(); }
     j.blend = (Array.isArray(j.blend) ? j.blend : []).filter((id) => known.has(id));
     j.prefs = Object.assign({ enabled: true, margin: 5, blendGap: 8, blendMax: 3 }, j.prefs || {});
+    if (!Number.isFinite(j.lastDecayAt)) j.lastDecayAt = Date.now();
     if (dropped) j.valuesDropped = dropped;
     return j;
   } catch {
@@ -111,6 +113,66 @@ function writeMood(st) {
 }
 
 const clamp = (v) => Math.max(0, Math.min(100, v));
+
+// ── MOOD_ALIVE：事件打分 + 每小时 2% 回落 + 行为联动 ─────────
+export const MOOD_EVENTS = {
+  praised: { happy: 6 },
+  poked: { curious: 3 },
+  watchedVideo: { curious: 4 },
+  argued: { happy: -8, anxious: 4 },
+  ignored: { happy: -4, calm: -2 },
+  complimented: { happy: 5 },
+};
+
+const EVENT_RULES = [
+  { kind: 'poked', re: /拍一拍/ },
+  { kind: 'watchedVideo', re: /B站|b站|视频|BV[0-9A-Za-z]{6,}/ },
+  { kind: 'argued', re: /滚|闭嘴|吵|气死|烦死你/ },
+  { kind: 'complimented', re: /好看|漂亮|可爱|真棒|厉害/ },
+  { kind: 'praised', re: /谢谢|多亏|靠谱|做得好/ },
+  { kind: 'ignored', re: /^(哦|嗯|行|好|随便)[。.!！]?$/ },
+];
+
+export function detectMoodEvents(text) {
+  const s = String(text || '');
+  return [...new Set(EVENT_RULES.filter((r) => r.re.test(s)).map((r) => r.kind))];
+}
+
+/** 事件加分：mood 可以是状态对象（含 values）或 values 本身。 */
+export function moodEvent(mood, kind) {
+  const v = mood && typeof mood === 'object' ? (mood.values && typeof mood.values === 'object' ? mood.values : mood) : null;
+  const d = MOOD_EVENTS[kind];
+  if (!v || !d) return mood;
+  for (const [id, delta] of Object.entries(d)) add(v, id, delta);
+  return mood;
+}
+
+/** 每小时回落 2%（只把高于基线的拉回，不把低于基线的抬上去）。 */
+export function decayMood(mood, now = Date.now()) {
+  if (!mood || !mood.values || typeof mood.values !== 'object') return mood;
+  const last = Number(mood.lastDecayAt || now);
+  mood.lastDecayAt = now;
+  const hours = Math.max(0, (now - last) / 3600000);
+  if (!hours) return mood;
+  const rate = Math.min(1, 0.02 * hours);
+  for (const m of MOODS) {
+    const v = Number(mood.values[m.id]);
+    if (!Number.isFinite(v) || v <= m.base) continue;
+    mood.values[m.id] = clamp(v + (m.base - v) * rate);
+  }
+  return mood;
+}
+
+/** 行为联动：happy+excited 均值低于阈值时 proactive 概率打折（阈值/折扣从 cfg 读）。 */
+export function proactiveFactor(mood, cfg = {}) {
+  const v = mood?.values && typeof mood.values === 'object' ? mood.values : mood || {};
+  const avg = ((Number(v.happy) || 0) + (Number(v.excited) || 0)) / 2;
+  const c = cfg?.socialV2?.proactive || cfg?.proactive || {};
+  const low = Number(c.lowMoodBelow ?? 40);
+  const factor = Number(c.lowMoodFactor ?? 0.5);
+  return avg < low ? Math.max(0, Math.min(1, factor)) : 1;
+}
+
 
 function add(val, id, delta) {
   if (!(id in val)) return;
@@ -157,7 +219,7 @@ export function moodObserve(text, kind = 'private') {
   // MOOD_SETTLE（2026-11-03）：每条消息先向基线回落 5%，再按规则加分。
   // 之前只有每 3~6 小时一次的 moodTick 回落，活跃群里固定加分（calm +0.05/条、tired +0.2/条、
   // focused +1/条…）远超回落速度，几小时内就会把 calm/happy/curious/focused/excited/tired/proud 顶到 100 并卡住。
-  for (const m of MOODS) add(st.values, m.id, (m.base - st.values[m.id]) * 0.05);
+  decayMood(st, now);
   const day = new Date().toISOString().slice(0, 10);
   if (st.day !== day) {
     st.day = day;
@@ -170,9 +232,9 @@ export function moodObserve(text, kind = 'private') {
       for (const [id, d] of Object.entries(r.d)) add(st.values, id, d);
     }
   }
+  for (const kind of detectMoodEvents(s)) moodEvent(st, kind);
   if (s.length >= 80) add(st.values, 'focused', 1);
   if (s.length <= 6) add(st.values, 'tired', 0.2); // MOOD_TIRED_FIX：短句只加一点点，别被「在吗/好」喂满
-  add(st.values, 'calm', 0.05); // MOOD_TIRED_FIX：回稳别太快，否则平静永远满分
   commit(st);
   writeMood(st);
   return st;

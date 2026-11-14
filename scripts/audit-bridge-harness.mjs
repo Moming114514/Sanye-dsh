@@ -79,6 +79,7 @@ import * as blackboxMod from '../src/ext/blackbox.js';
 import * as promisesMod from '../src/ext/promises.js';
 import * as styleLearnMod from '../src/ext/style-learn.js';
 import * as githubLearnMod from '../src/ext/github-learn.js';
+import * as qzonePostMod from '../src/ext/qzone-post.js';
 
 const __autoSkip = new Set(['bridge.js', 'self-test.js', 'mcp-snowluma-safe.js', 'mcp-snowluma.js', 'mcp-servers.js']);
 const autoBindings = {};
@@ -128,6 +129,7 @@ const extBindings = {
   analyzePromise: promisesMod.analyzePromise,
   createStyleLearn: styleLearnMod.createStyleLearn,
   createGithubLearn: githubLearnMod.default,
+  createQzonePost: qzonePostMod.default,
 };
 
 

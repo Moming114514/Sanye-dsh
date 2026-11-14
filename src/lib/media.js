@@ -545,7 +545,11 @@ async function fetchFaceMedia(media) {
       return { text: desc ? `[表情:${desc}]` : fallbackText };
     }
   } catch (error) {
-    log(`fetchFaceEntity 失败: ${error?.message ?? error}`);
+    // FACE_NOISE：NapCat 无 fetch_face_entity，每小时最多记一条
+    if (!globalThis.__faceNoiseAt || Date.now() - globalThis.__faceNoiseAt > 3600e3) {
+      globalThis.__faceNoiseAt = Date.now();
+      log(`fetchFaceEntity 失败（忽略，仅提示一次/小时）: ${error?.message ?? error}`);
+    }
     mediaStatsBump('failed', 'face-entity');
   }
   return { text: fallbackText };

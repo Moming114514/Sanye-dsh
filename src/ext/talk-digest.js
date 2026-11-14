@@ -46,7 +46,23 @@ function msgText(m) {
   return String(m.plain || m.text || '').trim();
 }
 
-export function pickSegments(conversations, { maxSegments = 4, minMessages = 6 } = {}) {
+export function recentTalkEntries(file, nowTs = Date.now(), { max = 2, days = 7 } = {}) {
+  try {
+    if (!fs.existsSync(file)) return [];
+    const out = [];
+    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+      const t = line.trim();
+      if (!t) continue;
+      try {
+        const o = JSON.parse(t);
+        if (o && o.summary && nowTs - Number(o.at || 0) < days * 864e5) out.push(o);
+      } catch {}
+    }
+    return out.slice(-max);
+  } catch { return []; }
+}
+
+export function pickSegments(conversations, { maxSegments = 4, minMessages = 6, testAll = false } = {}) {
   const picks = [];
   for (const [key, conv] of Object.entries(conversations || {})) {
     if (!String(key).startsWith('private:')) continue;
@@ -55,7 +71,7 @@ export function pickSegments(conversations, { maxSegments = 4, minMessages = 6 }
       .filter((x) => x.at > 0 && x.text);
     if (msgs.length < minMessages) continue;
     const tail = msgs.slice(-LOOKBACK);
-    if (!EMOTION.test(tail.map((x) => x.text).join('\n'))) continue;
+    if (!testAll && !EMOTION.test(tail.map((x) => x.text).join('\n'))) continue;
     let text = msgs.map((x) => x.text).join('\n');
     if (text.length > MAX_SEG_CHARS) text = text.slice(-MAX_SEG_CHARS);
     picks.push({ key, text, lastAt: msgs[msgs.length - 1].at });
@@ -89,6 +105,10 @@ export function createTalkDigest({ cfg = {}, log = () => {}, memory, save, getCa
     return path.join(stateDir(), 'talk-digest.json');
   }
 
+  function talkFile() {
+    return path.join(stateDir(), 'talk-digests.jsonl');
+  }
+
   function readProgress() {
     try { return JSON.parse(fs.readFileSync(progressFile(), 'utf8')) || {}; } catch { return {}; }
   }
@@ -115,6 +135,13 @@ export function createTalkDigest({ cfg = {}, log = () => {}, memory, save, getCa
     }
     const segs = pickSegments(social.conversations || {}, c);
     const existing = new Set((card.records || []).map((r) => String(r.key || '')));
+    try {
+      for (const line of fs.readFileSync(talkFile(), 'utf8').split('\n')) {
+        const t2 = line.trim();
+        if (!t2) continue;
+        try { const o = JSON.parse(t2); if (o && o.key) existing.add(String(o.key)); } catch {}
+      }
+    } catch {}
     let seq = 0;
     for (const k of existing) {
       const m = k.match(new RegExp('^谈心-' + day + '-(\\d+)$'));
@@ -132,33 +159,45 @@ export function createTalkDigest({ cfg = {}, log = () => {}, memory, save, getCa
         log('[谈心归档] 摘要调用失败：' + (e && e.message ? e.message : e));
       }
       if (!detail) detail = fallbackSummary(seg.text);
-      const r = memory && typeof memory.addMemoryRecord === 'function'
-        ? memory.addMemoryRecord(card, {
-          source: 'talk-digest',
-          sourceId: 'talk-digest:' + key,
-          text: '和主人的一次谈心 ' + day + '（' + seg.key + '）',
-          title: '谈心 ' + day + ' #' + seq,
-          detail,
-          key,
-          conversationKey: seg.key,
-          direct: true,
-          manualImportance: 80,
-          scope: 'qq',
-          platform: 'qq',
-          tags: ['谈心', 'talk-digest', seg.key],
-          createdAt: seg.lastAt || t,
-          lastSeenAt: seg.lastAt || t,
-        }, cfg.memoryCard || {}, t)
-        : null;
+      // PLAN_B：不写记忆卡（会被 bridge 的整卡保存覆盖），改追加到独立 jsonl
+      let wrote = false;
+      try {
+        const line = JSON.stringify({ day, key, at: seg.lastAt || t, seg: seg.key, summary: detail }) + '\n';
+        fs.appendFileSync(talkFile(), line, 'utf8');
+        wrote = true;
+      } catch (e) {
+        log('[谈心归档] 写入 jsonl 失败：' + String((e && e.message) || e));
+      }
+      const r = wrote ? { added: true, key } : null;
       if (!r || !r.added) { failed += 1; continue; }
       existing.add(key);
       keys.push(key);
       archived += 1;
     }
-    if (archived && typeof save === 'function') save(card);
     writeProgress({ lastRunDay: day, lastRunAt: new Date(t).toISOString(), lastKeys: keys });
     log('[谈心归档] 归档 ' + archived + ' 段 / 失败 ' + failed + ' 段');
     return { archived, failed, keys };
+  }
+
+
+  // HEAL_TALK：写入后被其他组件（inbox 摄入）用旧卡覆盖时，自动补写
+  function healCheck(reason) {
+    return null; // PLAN_B：不再需要补写
+    try {
+      const p = readProgress();
+      const keys = Array.isArray(p.lastKeys) ? p.lastKeys : [];
+      if (!keys.length) return null;
+      const card = typeof getCard === 'function' ? getCard() : null;
+      if (!card) return null;
+      const have = new Set((card.records || []).map((r) => String(r.key || '')));
+      const missing = keys.filter((k) => !have.has(k));
+      if (!missing.length) return null;
+      log('[谈心归档] 检测到 ' + missing.length + ' 条被覆盖，补写一次（' + reason + '）');
+      return runOnce();
+    } catch (e) {
+      log('[谈心归档] 补写失败：' + String((e && e.message) || e));
+      return null;
+    }
   }
 
   async function tick() {
@@ -169,7 +208,22 @@ export function createTalkDigest({ cfg = {}, log = () => {}, memory, save, getCa
     if (d.getHours() !== Number(c.hour) || d.getMinutes() !== Number(c.minute)) return null;
     const day = east8Day(t);
     if (readProgress().lastRunDay === day) return null;
-    return runOnce();
+    const out = await runOnce();
+    // HEAL_LOOP: 被覆盖就每 30 秒补一次, 最多 20 次
+    let tries = 0;
+    const timer = setInterval(() => {
+      tries += 1;
+      try { void healCheck('loop' + tries); } catch {}
+      try {
+        const p2 = readProgress();
+        const ks = Array.isArray(p2.lastKeys) ? p2.lastKeys : [];
+        const c2 = typeof getCard === 'function' ? getCard() : null;
+        const have = new Set(((c2 && c2.records) || []).map((r) => String(r.key || '')));
+        if (!ks.length || ks.every((k) => have.has(k)) || tries >= 20) clearInterval(timer);
+      } catch { if (tries >= 20) clearInterval(timer); }
+    }, 30 * 1000);
+    try { timer.unref && timer.unref(); } catch {}
+    return out;
   }
 
   return { id: manifest.id, manifest, tick, runOnce };

@@ -41,11 +41,13 @@ function score(row, text) {
 
 export function pickStyle(text, cfg = {}) {
   if (cfg?.socialV2?.styleBank?.enabled === false) return '';
+  if (cfg?.socialV2?.styleBank?.examples === false) return ''; // 只给要求，不给例句
   const t = String(text || '').trim();
   if (!t) return '';
+  const fixture = Array.isArray(cfg?.socialV2?.styleBank?.styles) ? cfg.socialV2.styleBank.styles : null;
   let best = null;
   let bestScore = 0;
-  for (const row of load()) {
+  for (const row of (fixture || load())) {
     const s = score(row, t);
     if (s > bestScore) { bestScore = s; best = row; } // 并列取靠前的
   }
@@ -62,3 +64,16 @@ export function pickStyle(text, cfg = {}) {
 }
 
 export default pickStyle;
+
+
+// DESCRIBE_STYLES：只给「语气要求」，不给句子；让她自己在心里选一个
+export function describeStyles() {
+  return [
+    '【回之前先在心里选一个语气，只按那个要求说；不要写出你选了哪个】',
+    '- shy（被夸/被撩）：短、带停顿，别连声道谢',
+    '- playful（被逗/互损）：反呛一句，别真损人',
+    '- comfort（他难受/累）：先说我在，不给方案、不追问',
+    '- serious（问正事）：先给答案，再补一句理由',
+    '- 都不合适就别管这段，按你本来的样子说',
+  ].join('\n');
+}

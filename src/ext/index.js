@@ -31,6 +31,7 @@ import * as modAdviceCapture from './advice-capture.js'; // 建议收集（ADVIC
 import * as modPeople from './people.js'; // 人群档案（PEOPLE_PATCH）
 import * as modUtterances from './utterances.js'; // 她说的话（UTTER_PATCH）
 import * as modTalkDigest from './talk-digest.js'; // 谈心归档（每天 23:50）
+import * as modQzonePost from './qzone-post.js'; // 说说（QZONE_POST）
 
 // 注册顺序 = 没有 manifest 时的兜底顺序（与迁移前一致，保证行为不变）
 const MODULES = [
@@ -60,6 +61,9 @@ const MODULES = [
 const EXTRA_MODULES = [
   // talk-digest 不需要钩子，实例只是为了让 extList()/插件清单能列出它；bridge 会另建一份带依赖的实例。
   { name: 'talk-digest', mod: modTalkDigest, factory: (create) => create({}) },
+  // qzone-post 的 manifest.order=220：190 已被核外 active-window.js 占用，
+  // 契约按 MODULES 下标校验，所以放在 EXTRA 且用未占用槽。
+  { name: 'qzone-post', mod: modQzonePost, factory: (create) => create({ log: (m) => console.log('[ext:qzone-post] ' + m) }) },
 ];
 
 function instanceOf(entry) {

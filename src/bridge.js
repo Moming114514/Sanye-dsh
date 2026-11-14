@@ -64,7 +64,7 @@ import { createTokenGuard } from './lib/tokens.js'; // R2
 import { createClosureClassifier } from './lib/closure.js'; // R3
 import { buildLearnedBlock } from './lib/learned.js'; // LEARNED
 import { ruleRetrieve } from './lib/rule-retrieve.js'; // RULES
-import { pickStyle } from './lib/style-bank.js'; // STYLE_BANK
+import { pickStyle, describeStyles } from './lib/style-bank.js'; // STYLE_BANK
 import { createMediaFetch, ANIMATED_VIEW_HINT, isAnimatedMediaEntry } from './lib/media.js'; // R4
 import { createVoice } from './lib/voice.js'; // R5
 import { createSendGuard } from './lib/send-guard.js'; // R6
@@ -94,7 +94,8 @@ import { scopedMemoryText } from './ext/memory-scope.js'; // MEMSCOPE_PATCH
 import { fuzzyRecallFiles } from './recall-vec.js'; // RECALL_FUZZY_PATCH
 import { isSidecarTask, buildSidecarPrompt } from './ext/sidecar-task.js'; // SIDECAR_PATCH
 import { extDispatchRoute, extPromptBlocks, extStateKey, extWakeGate, extAfterSend, extOnGroupMessage, extOnPrivateMessage, extList, extManifests, decisionMarkOutcome } from './ext/index.js'; // EXT_PATCH
-import createTalkDigest from './ext/talk-digest.js'; // TALK_DIGEST_EXT
+import createTalkDigest, { recentTalkEntries } from './ext/talk-digest.js'; // TALK_DIGEST_EXT
+import createQzonePost from './ext/qzone-post.js'; // QZONE_POST_EXT
 import { handleWrite as groupPolicyWrite } from './ext/group-policy.js'; // P2-1 群规则单一事实源（enabled=false 时无副作用）
 import { isEnabled as groupPolicyEnabled, set as groupPolicySet, project as groupPolicyProject } from './ext/group-policy.js'; // ATTNSET_PATCH
 import { touchActiveWindow, clearActiveWindow, isActiveWindowExit } from './ext/active-window.js'; // D-3 ACTIVE_WINDOW
@@ -157,7 +158,7 @@ import { createBiliDynamicsSync } from './bili-dynamics.js';
 import { createBiliShareScheduler } from './bili-share-scheduler.js';
 import { createBiliCardSender, normalizeCardMode } from './bili-card.js';
 import { fetchVideoInfo } from './bili-api.js';
-import { moodObserve, moodLine, moodTick, moodDiaryTick, moodStatusText, moodPublic, moodUpdate } from './mood-lib.js'; // MOODV2_IMPORT2
+import { moodObserve, moodLine, moodTick, moodDiaryTick, moodStatusText, moodPublic, moodUpdate, moodEvent, detectMoodEvents, proactiveFactor } from './mood-lib.js'; // MOODV2_IMPORT2
 import { pickStudyVideo, studyStatusText, studyCfg, readStudyState, writeStudyState, hasWatched, addToFolder, favoriteByBvid } from './bili-study.js';
 
 import { createStyleLearn } from './ext/style-learn.js'; // STYLE_LEARN_EXT
@@ -11490,7 +11491,9 @@ const fishGroupNames = new Map(); // groupId -> group_name（'' = 查不到）
             }
             if (now >= st.proactiveNextCheckAt) {
               st.proactiveNextCheckAt = now + randInt(Number(cfg.social?.proactiveCheckMinMs ?? 2700000), Number(cfg.social?.proactiveCheckMaxMs ?? 5400000));
-              if (Math.random() < Number(cfg.social?.proactiveProbability ?? 0.2)) {
+              const _moodFactor = proactiveFactor(moodPublic().values, cfg);
+              if (_moodFactor !== 1) log('[搭话] 心情系数 ' + _moodFactor + '（低于 40）');
+              if (Math.random() < Number(cfg.social?.proactiveProbability ?? 0.2) * _moodFactor) {
                 enterActive(key);
                 const roleHint = currentRoleHint(key);
                 const promptText = buildProactivePrompt(key, roleHint);
@@ -12203,6 +12206,18 @@ const toolJsonRetry = new Map(); // TOOLJSON_RETRY_PATCH // key -> { qq, at }
   });
   try { setInterval(() => { talkDigest.tick().catch((e) => log('[谈心归档] tick 失败：' + String(e?.message || e))); }, 60 * 1000); } catch {}
   log('[谈心归档] 已启动（23:50）');
+
+  // QZONE_POST_EXT：20:00–22:00 每天最多一次机会，心情够高才发说说
+  const qzonePost = createQzonePost({
+    cfg,
+    log,
+    deliverPrompt,
+    stateDir: path.join(process.env.HOME || '/home/dsh', '.dsh', 'surfcore', 'state'),
+    getMood: () => moodPublic().values,
+    now: () => Date.now(),
+  });
+  try { setInterval(() => { qzonePost.tick(); }, 10 * 60 * 1000); } catch {}
+  log('[说说] 已启动（20:00–22:00，每天最多 1 条）');
 
   // GITHUB_LEARN_EXT：每周从 GitHub 高星项目学 3 条做法（替代 B 站视频）
   const githubLearn = createGithubLearn({
@@ -13394,7 +13409,17 @@ const toolJsonRetry = new Map(); // TOOLJSON_RETRY_PATCH // key -> { qq, at }
     const learnedLine = buildLearnedBlock(readPersonaLayerText('learned'), cfg.socialV2?.learned || {});
     const rulesLine = ruleRetrieve({ text: lastMsg ? String(lastMsg.text || lastMsg.plain || '') : '', cfg });
     // STYLE_BANK：按最后一句挑一套语气参考（只给例子，不照抄）
-    const styleLine = pickStyle(lastMsg ? String(lastMsg.text || lastMsg.plain || '') : '', cfg);
+    const _sb0 = pickStyle(lastMsg ? String(lastMsg.text || lastMsg.plain || '') : '', cfg);
+    // TALK_DIGEST_LINE：最近长谈摘要（只读 state/talk-digests.jsonl，最多 2 条 / 7 天内）
+    let talkLine = '';
+    try {
+      const _entries = recentTalkEntries(path.join(process.env.HOME || '/home/dsh', '.dsh', 'surfcore', 'state', 'talk-digests.jsonl'), Date.now(), { max: 2, days: 7 });
+      if (_entries.length) {
+        try { log('[谈心归档] talkLine 注入 ' + _entries.length + ' 条'); } catch {}
+        talkLine = '【最近聊过的长谈（记得就行，别复述）】\n' + _entries.map((e) => '- ' + String(e.summary).replace(/\s+/g, ' ').slice(0, 160)).join('\n') + '\n\n';
+      }
+    } catch (_e) { try { log('[谈心归档] 注入失败：' + String(_e && _e.message || _e)); } catch {} }
+    const styleLine = describeStyles() + (_sb0 ? '\n' + _sb0 : '');
     const memoryCardLine = memoryCardText ? `${memoryCardText}\n\n` : '';
     // RELMEM_V2_PATCH：把「按这句挑出来的旧记忆」接进真实唤醒（原先只挂在 roleHint 上，真实唤醒路径不走）
     let relMemLine = '';
@@ -13418,7 +13443,7 @@ const toolJsonRetry = new Map(); // TOOLJSON_RETRY_PATCH // key -> { qq, at }
       + stickerTodoBlock + walletLine + tokenGuardLine
       + statusLine + wakeLine + memoryLine + participationLine + fishGuardLine + stickerMatchLine + mediaRuleLine
       /* CACHEORDER2: 易变段必须在末尾，新增易变段请追加到此处 */
-      + closureLine + replyLine + biliLine + rulesLine + styleLine + relMemLine + speakLine;
+      + closureLine + replyLine + biliLine + rulesLine + styleLine + relMemLine + speakLine + talkLine;
     lastWakePromptMeta = {
       role: roleLine.length,
       identity: identityLine.length,
