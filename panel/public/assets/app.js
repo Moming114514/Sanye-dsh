@@ -2946,7 +2946,7 @@ function decisionConvName(x) {
 
 // ==================== P2-A 群规则（单表） ====================
 // 只读五个现有接口，写走 applyGroupRule 适配层；不改桥接、不新增后端。
-const GR_MODES = { normal: '正常聊', called: '只回@', watch: '只看不说' };
+const GR_MODES = { normal: '正常聊', called: '只回@', ignore: '完全不看', watch: '只看不说' };
 const GR_LEVELS = { quiet: '保守', normal: '正常', active: '活跃', custom: '自定义' };
 const GR_HIDE_TITLES = ['三档总览（快捷预设）', '群发言频率（每群单独一档', '群发言频率', '学习模式（只看不聊）', '按群规则（只回谁'];
 
@@ -2997,16 +2997,18 @@ async function loadGroupRules(force) {
   const get = async (p, label) => {
     try { return await api(p); } catch (e) { data.errors.push(label + '（' + p + '）：' + (e.message || '读取失败')); return null; }
   };
-  const [acc, mute, learn, gr, attn, st, ls] = await Promise.all([
+  const [acc, mute, learn, gr, attn, st, ls, ign] = await Promise.all([
     get('/api/access', '白名单'), get('/api/mute', '静音'), get('/api/learn', '学习模式'),
     get('/api/gr', '发言频率'), get('/api/attn-get', '抽样/只回谁'), get('/api/states', '唤醒条件'),
     get('/api/large-sample', '今日抽样'),
+    get('/api/ignore-groups', '忽略群'),
   ]);
   state.grWake = new Map((((st && st.conversations) || [])).map((c) => [String(c.key || '').replace(/^group:/, ''), c.wakeConfig || null]));
   state.grSample = new Map(Object.entries((ls && ls.groups) || {}));
   state.grSampleCap = Number((ls && ls.cap) || 60);
   data.levels = (gr && gr.levels) || {};
   const allow = new Set(((acc && acc.groups) || []).map(String));
+  const ignored = new Set((((ign && ign.groups) || [])).map(String)); // IGNORE_GROUPS
   const muted = new Set((((mute && mute.keys) || [])).filter((k) => String(k).startsWith('group:')).map((k) => String(k).slice(6)));
   const learned = new Set(((learn && learn.groups) || []).map(String));
   const rates = new Map((((gr && gr.rates) || [])).map((r) => [String(r.gid), r]));
@@ -3014,7 +3016,7 @@ async function loadGroupRules(force) {
   const replyOnly = (attn && attn.replyOnly) || {};
   const onlyGid = (k) => /^\d{5,}$/.test(String(k));
   const gids = new Set([
-    ...allow, ...rates.keys(), ...muted, ...learned,
+    ...allow, ...ignored, ...rates.keys(), ...muted, ...learned,
     ...Object.keys(sample || {}).filter(onlyGid), ...Object.keys(replyOnly || {}).filter(onlyGid),
   ]);
   // 名字：只补缺的
@@ -3039,7 +3041,7 @@ async function loadGroupRules(force) {
       gid,
       name,
       allow: allow.has(gid),
-      mode: learned.has(gid) ? 'watch' : (muted.has(gid) ? 'called' : 'normal'),
+      mode: ignored.has(gid) ? 'ignore' : (learned.has(gid) ? 'watch' : (muted.has(gid) ? 'called' : 'normal')),
       level: r.level || 'normal',
       levels: data.levels,
       custom: cu,
@@ -3077,15 +3079,11 @@ async function applyGroupRule(gid, field, next) {
       await api('/api/access', { method: 'POST', body: { kind: 'group', id: gid, action: next ? 'add' : 'remove' } });
       state.access = null;
     } else if (field === 'mode') {
-      if (next === 'called') {
-        await api('/api/mute', { method: 'POST', body: { action: 'mute', key: muteKey } });
-        await api('/api/learn', { method: 'POST', body: { action: 'off', group: gid } }).catch(() => {});
-      } else if (next === 'watch') {
+      if (next === 'watch') { // 旧「只看不说」仍走学习模式
         await api('/api/learn', { method: 'POST', body: { action: 'on', group: gid } });
         await api('/api/mute', { method: 'POST', body: { action: 'unmute', key: muteKey } });
       } else {
-        await api('/api/mute', { method: 'POST', body: { action: 'unmute', key: muteKey } });
-        await api('/api/learn', { method: 'POST', body: { action: 'off', group: gid } }).catch(() => {});
+        await api('/api/group-mode', { method: 'POST', body: { group: gid, mode: next } });
       }
       state.muted = null; state.learn = null;
     } else if (field === 'level') {

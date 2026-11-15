@@ -61,7 +61,8 @@ import { isOwnerOnlyFrame, canConsumePending, buildQuestionAnswers } from './que
 import { createOwnerAudit } from './owner-audit.js';
 import { createTokenLedger } from './token-ledger.js';
 import { createTokenGuard, sendWakeBlockNotice } from './lib/tokens.js'; // R2
-import { createClosureClassifier } from './lib/closure.js'; // R3
+import { createClosureClassifier, ownerPrivateBypass } from './lib/closure.js'; // R3
+import { ignoredGroup } from './lib/group-ignore.js'; // IGNORE_GROUPS
 import { buildLearnedBlock } from './lib/learned.js'; // LEARNED
 import { ruleRetrieve } from './lib/rule-retrieve.js'; // RULES
 import { pickStyle, describeStyles } from './lib/style-bank.js'; // STYLE_BANK
@@ -89,13 +90,14 @@ import { registerMiscRead } from './console/routes/misc-read.js'; // R9-5
 import { registerAgentRead } from './console/routes/agent-read.js'; // R9-6
 import { registerVoiceRead } from './console/routes/voice-read.js'; // R9-7
 import {
-  appendMemoryInboxEvent, looksNoteworthyMessage, resolveMemoryCardPaths, loadMemoryCard, saveMemoryCardOutputs, touchMemories, addMemoryRecord } from './memory-card.js';
+  appendMemoryInboxEvent, looksNoteworthyMessage, resolveMemoryCardPaths, loadMemoryCard, saveMemoryCardOutputs, touchMemories, addMemoryRecord, autoPinOwnerMemory } from './memory-card.js';
 import { scopedMemoryText } from './ext/memory-scope.js'; // MEMSCOPE_PATCH
 import { fuzzyRecallFiles } from './recall-vec.js'; // RECALL_FUZZY_PATCH
 import { isSidecarTask, buildSidecarPrompt } from './ext/sidecar-task.js'; // SIDECAR_PATCH
 import { extDispatchRoute, extPromptBlocks, extStateKey, extWakeGate, extAfterSend, extOnGroupMessage, extOnPrivateMessage, extList, extManifests, decisionMarkOutcome } from './ext/index.js'; // EXT_PATCH
 import createTalkDigest, { recentTalkEntries } from './ext/talk-digest.js'; // TALK_DIGEST_EXT
 import createQzonePost from './ext/qzone-post.js'; // QZONE_POST_EXT
+import { createPrivateMerger } from './lib/private-merge.js'; // PRIVATE_MERGE_EXT
 import { handleWrite as groupPolicyWrite } from './ext/group-policy.js'; // P2-1 群规则单一事实源（enabled=false 时无副作用）
 import { isEnabled as groupPolicyEnabled, set as groupPolicySet, project as groupPolicyProject } from './ext/group-policy.js'; // ATTNSET_PATCH
 import { touchActiveWindow, clearActiveWindow, isActiveWindowExit } from './ext/active-window.js'; // D-3 ACTIVE_WINDOW
@@ -308,6 +310,11 @@ const ACTIVE_CHARACTER = readCurrentCharacter();
 const CHARACTER_ID = ACTIVE_CHARACTER?.id ?? '';
 const CHARACTER_EPOCH = Number(ACTIVE_CHARACTER?.epoch ?? 0);
 const MEMORY_CARD_PATHS = resolveMemoryCardPaths(activeMemoryPaths().dir);
+// PRIVATE_MERGE_STATE：私聊 4 秒内合并成一次唤醒
+const privateMergeHints = new Map();
+const privateMergeFlushing = new Set();
+let privateMergerSingleton = null;
+
 const PLATFORM_STATE_DIR = activePlatformStateDir(STATE_DIR);
 // 同一群 1 小时内最多 2 次切潜水（用户 2026-11-07 需求）
 const diveLimiter = createDiveLimiter({ stateDir: DSH_STATE_DIR });
@@ -13365,7 +13372,15 @@ const toolJsonRetry = new Map(); // TOOLJSON_RETRY_PATCH // key -> { qq, at }
     if (lastMsg) statusBits.push(`最近一条来自 ${String(lastMsg.sender || '未知')}：${String(lastMsg.text || lastMsg.plain || '').slice(0, 30)}`);
     if (lastMsg && looksLikeUnfinished(String(lastMsg.tail || lastMsg.plain || lastMsg.text || ''))) statusBits.push('对方可能没说完');
     if (lastAiMin != null) statusBits.push(`你上次发言 ${lastAiMin} 分钟前`);
-    const statusLine = `【此刻状态】${statusBits.join('；')}\n\n`;
+    let statusLine = `【此刻状态】${statusBits.join('；')}\n\n`;
+    {
+      const mergeTexts = privateMergeHints.get(key);
+      if (mergeTexts && mergeTexts.length) {
+        const joined = mergeTexts.map((t) => `「${String(t || '').slice(0, 60)}」`).join('；');
+        statusLine += `【合并唤醒】他刚连发了 ${mergeTexts.length} 条：${joined}。用一段话一起接住，不要一条一条回。\n\n`;
+        privateMergeHints.delete(key);
+      }
+    }
     // 表情匹配：把最近几条群友消息喂给本地语义索引，算出最贴合的 1~2 张（含编号）。
     // 只做推荐，不自动发 —— 与「表情是软策略、发不发由 AI 判断」的定位保持一致。
     // 没算出 0.34 以上相似度的就不注入，省 token 也避免「硬凑一张」。
@@ -14316,6 +14331,26 @@ function logSpeakActual(key, allow, source, reason) {
   }
 
   async function handleIncoming(kind, id, event, cfg) {
+    // IGNORE_GROUPS：完全不看的群，消息进来直接丢：不入 recentMessages、不缓存图、不唤醒
+    if (kind === 'group' && ignoredGroup(cfg, id)) {
+      log(`[忽略] 不处理 group:${id}`);
+      return;
+    }
+    // PRIVATE_MERGE：私聊窗口内合并，群聊不启用
+    if (kind === 'private' && !privateMergeFlushing.has(id) && cfg.socialV2?.privateMerge?.enabled !== false) {
+      const pmText = String(event?.raw_message || event?.message?.text || '').trim();
+      if (pmText) {
+        if (!privateMergerSingleton) privateMergerSingleton = createPrivateMerger({ windowMs: Number(cfg.socialV2?.privateMerge?.windowMs) || 4000 });
+        privateMergerSingleton.push(id, pmText, (texts) => {
+          privateMergeHints.set(id, texts);
+          privateMergeFlushing.add(id);
+          Promise.resolve(handleIncoming(kind, id, event, cfg))
+            .catch((error) => log('[合批] 唤醒失败：' + (error?.message ?? error)))
+            .finally(() => privateMergeFlushing.delete(id));
+        });
+        return;
+      }
+    }
     // STYLE_TRIGGER_PATCH：主人私聊说「学亚托莉 / 看看她刚说的 / 去群里学说话」就直接派学说法任务
     try {
       if (kind === 'group') { // STYLE_GATE_PATCH：观察群里谁在复用候选句式
@@ -14327,6 +14362,17 @@ function logSpeakActual(key, allow, source, reason) {
         // STYLE_TRIGGER_PATCH → ext/style.js 的 onPrivateMessage（M2 第十二步）
         const t = String(event?.raw_message || event?.message?.text || '').trim();
         if (extOnPrivateMessage({ id, text: t, cfg, log, deliverPrompt })) return;
+      }
+      if (kind === 'private' && String(id) === String(cfg.ownerQQ || '')) {
+        // PIN_KEYWORDS：主人私聊命中钉子词 → 本地钉住，不调模型
+        const pt = String(event?.raw_message || event?.message?.text || '').trim();
+        if (pt && cfg.socialV2?.memoryPin?.auto !== false) {
+          try {
+            const pc = loadMemoryCard(MEMORY_CARD_PATHS);
+            const pins = autoPinOwnerMemory(pc, pt, cfg.memoryCard || {}, Date.now());
+            if (pins.length) { saveMemoryCardOutputs(MEMORY_CARD_PATHS, pc, cfg.memoryCard || {}); log('[记忆钉子] 自动钉住 ' + pins.length + ' 条：' + pins.join(',')); }
+          } catch (e) { log('[记忆钉子] 自动钉失败：' + (e?.message ?? e)); }
+        }
       }
     } catch (e) { log('[学样] 触发失败：' + (e?.message || e)); }
     // NEXT_PATCH：记存活间隔 + 学群里的人
@@ -15076,7 +15122,16 @@ function logSpeakActual(key, allow, source, reason) {
           await askOwnerPeakPermission(key, event, textContent);
         } else if (reason) {
           // 收尾后的软冷却只压普通概率唤醒；@/名字/提问/关键词/指定成员/私聊照常醒。
-          if (closureSuppressesWake(st.closure, reason, Date.now())) {
+          // OWNER_COOLDOWN_BYPASS：主人本人私聊的新消息不受收尾冷却限制
+          const ownerBypass = ownerPrivateBypass({ key, reason, ownerQQ: cfg.ownerQQ, config: cfg, record: st.closure });
+          if (ownerBypass) {
+            st.closure.cooldownUntil = 0;
+            st.closure.reopenedAt = Date.now();
+            st.closure.reopenReason = 'owner-message';
+            saveSocialV2State();
+            log(`[收尾] ${key} 主人私聊，跳过冷却`);
+          }
+          if (!ownerBypass && closureSuppressesWake(st.closure, reason, Date.now())) {
             appendActivity(`${key} [收尾] 冷却中，跳过 ${reason} 唤醒：${textContent.slice(0, 60)}`);
             log(`[收尾] ${key} 冷却中，跳过 ${reason} 唤醒`);
           } else {

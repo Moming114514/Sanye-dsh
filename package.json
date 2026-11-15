@@ -78,7 +78,7 @@
     "version:tag": "node scripts/version.mjs tag",
     "test:version": "node scripts/test-version.mjs",
     "test:ext": "node scripts/test/owner-only.test.mjs && node scripts/test/style-lib.test.mjs && node scripts/test/style-learn.test.mjs && node scripts/test/priv-hook.test.mjs",
-    "verify": "node scripts/verify.mjs",
+    "verify": "node scripts/verify.mjs && node scripts/gen-index.mjs",
     "index": "node scripts/gen-index.mjs",
     "changes": "node scripts/daily-changes.mjs",
     "eval": "node scripts/eval-golden.mjs"

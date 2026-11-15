@@ -22,6 +22,8 @@ import { installToolGuard, withRetry, buildToolSchema, createPermGuard, createTo
 import { SENSITIVE_RE } from './sensitive.js';
 import { serializeModelData } from './qq-model-view.js';
 import { EMOTION_LABELS } from './sticker-semantics.js';
+import { activeMemoryPaths } from './character-persona.js'; // PIN_MEMORY_MCP
+import { resolveMemoryCardPaths, loadMemoryCard, createEmptyCard, saveMemoryCardOutputs, pinMemory } from './memory-card.js'; // PIN_MEMORY_MCP
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -364,6 +366,7 @@ const TOOL_CONFIG_FLAGS = {
   qq_qzone_feed: 'sendQzone',   // QZONE_FEED_PATCH
   qq_qzone_comment: 'sendQzone',
   qq_recall_memory: 'memory',   // MEMV2_MCP
+  qq_pin_memory: 'memory', // PIN_MEMORY_MCP
   qq_diary: 'memory',
   qq_view_sticker: 'viewSticker',
   qq_style_note: 'styleNote', // STYLE_PATCH
@@ -430,6 +433,7 @@ const LEAN_TOOL_NAMES = new Set([
 const CORE_MIN_TOOL_NAMES = new Set([
   'qq_send_sticker',
   'qq_recall_memory',
+  'qq_pin_memory', // PIN_MEMORY_MCP
   'qq_memory_query',
   'qq_impression',
   'qq_view_sticker',
@@ -491,6 +495,28 @@ let toolSeen = 0;
 }
 
 // ── 记忆：回忆 / 日记（MEMV2_MCP，2026-10-31）────────────────────────────
+server.tool(
+  'qq_pin_memory',
+  '把某件事钉进长期记忆（pinned、importance 95），之后不会被淡忘。你自己判断这件事很重要才钉；每天最多 5 条；钉多了会替换最弱的。',
+  {
+    text: z.string().describe('要记住的事，一句话写清'),
+    why: z.string().optional().describe('为什么重要（可选）'),
+    replaceId: z.string().optional().describe('要替换掉的旧钉子 id/key（可选）')
+  },
+  async ({ text, why, replaceId }) => {
+    try {
+      const paths = resolveMemoryCardPaths(activeMemoryPaths().dir);
+      const card = loadMemoryCard(paths) || createEmptyCard();
+      const res = pinMemory(card, { text, why: why || '', replaceId: replaceId || '' }, cfg.memoryCard || {}, Date.now());
+      if (!res.ok) return { content: [{ type: 'text', text: res.reason }] };
+      saveMemoryCardOutputs(paths, card, cfg.memoryCard || {});
+      return { content: [{ type: 'text', text: `钉住了（${res.key}）` }] };
+    } catch (e) {
+      return { content: [{ type: 'text', text: '钉失败：' + (e?.message ?? e) }] };
+    }
+  }
+);
+
 server.tool(
   'qq_recall_memory',
   '翻你自己的旧记忆。平时的记忆卡只带最近的、而且会被截断；想确认"以前是不是聊过 XX"就用这个查历史聊天与日记。返回若干条命中片段（含来源文件），查不到就说明真的没记过，别编。',

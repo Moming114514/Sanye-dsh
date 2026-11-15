@@ -2,17 +2,22 @@
 
 > 由 `node scripts/gen-index.mjs` 生成，别手改。查东西先看这里，再去对应文件。
 
-> 相关：架构取舍看 `docs/DECISIONS.md`；按天改动看 `docs/CHANGES-BY-DAY.md`。
-
 ## 扩展模块（src/ext/*.js）
 
 | 模块 | 说明（首行注释） |
 |---|---|
+| active-window.js | D-3 活跃期：主人在某个会话叫醒她后，该会话进入 N 分钟「正常对话」，不必反复叫。 |
+| advice-capture.js | 建议收集（ADVICE_CAPTURE）：把指定 QQ（比如群里那只很会出主意的机器人）说的话里 |
 | attention.js | 注意力判定（一级，纯本地零成本）：群消息在叫醒她接话之前先算一个分， |
+| bili.js | R7: B站同步的启动装配，从 bridge main() 搬出。 |
 | blackbox.js | 黑箱模式：某些内部任务（比如学说法）不希望她的回复发到 QQ |
+| bot-detect.js | bot-detect.js —— 本地判断「这条是不是机器人发的」（零 token） |
 | channel.js | channel.js —— QQ 通道能力探测（NapCat / SnowLuma / 其它 OneBot v11 实现 |
+| decision-log.js | DECISION_LOG（P1）：把「要不要回」的判决落成一行可回放的 JSON。 |
 | economy.js | 省钱模式：少说话、只回 @，可以全局也可精确到群。 |
-| group-rate.js | 群发言频率：每个群单独一档（保守 / 正常 / 活跃），控成本和话痨程度。 |
+| github-learn.js | 每周从 GitHub 高星项目里学 3 条可复用的做法（替代 B 站视频学习）。 |
+| group-policy.js | 群规则唯一事实源（P2-1）。 |
+| group-rate.js | 群发言频率：count 只由「真的发出去」增加；wakeGate 只记 lastAt（尝试），不记次数。 |
 | impressions.js | 印象库：她对他/对世界的看法（自己攒的，不是设定） |
 | learnmode.js | 学习模式：对某个群「只看不聊」——她自己不接话，学说法照样能进去学。 |
 | loops.js | 欠事（loops）与人物备注（people）：从 bridge.js 的 LOOPS_PATCH / NEXT_PATC |
@@ -21,18 +26,26 @@
 | mute.js | 静音名单：面板上「先不跟这个群/这个人聊」，不删白名单，随时恢复。 |
 | owner-only.js | 只听主人：群里只在他说话之后才醒（补唤醒/主动机会/定时一律不吵模型） |
 | owner-teach.js | 主人教的说法：他在私聊里纠正/示范时，让她自己记下「原来怎么说 → 该怎么说」， |
+| people.js | people.js —— 人群档案接口（按群看今天最活跃的人 + 我的标记） |
+| profile-ops.js | R7: 好友申请 / 资料 / 头像的操作簇，从 bridge main() 搬出。 |
 | profile.js | 好友申请 / 头像待确认的状态与通知（M2 第十六步从 bridge 的 PROFILE_PATCH 搬出）。 |
 | promises.js | 欠事捕获：从她自己刚发的话里认出「欠下的事」，自动进 loops（欠事层） |
+| qzone-post.js | QZONE_POST：受控发说说（六闸门）。只读状态文件，不直接发 QQ。 |
 | qzone-watch.js | src/ext/qzone-watch.js —— QQ 空间自动看他/她的说说（从 bridge.js 迁出，M2） |
 | qzone.js | QQ 空间：读说说 / 评论 / 发说说 / 删说说。 |
 | related-memory.js | 相关记忆：按「这一句」挑最相关的几条旧记忆，临时挂在私聊 roleHint 后面 |
 | reminders.js | 提醒 / 告警 / 日报：从 bridge 内联块迁出（M2 第十一步） |
+| reply-target.js | 回谁：把群里「这条该回谁」写成显式规则表（shadow 观测用）。 |
 | safe-talk.js | 敏感话题守门：有人反复试探（AI/模型/钱/住址/账号…）时按你选的策略处理。 |
+| sidecar-task.js | sidecar-task.js — 副手模式：后台学习类任务不注入人格/记忆，只保留工具与最小输出要求。 |
+| speak-policy.js | 发言策略：把现在散落在 ext wakeGate + 鱼群保护里的「要不要开口」合成一个纯函数。 |
 | sticker-frames.js | 看表情/动图：从最近的聊天记录里挑出最后一张图，抽 3 帧拼成横排图给模型看。 |
 | stickers.js | 表情库：从 bridge.js 的 STICKER_TODO_PATCH 迁出（M2 第六步） |
 | style-learn.js | 学说法：每天固定轮次让她去群里「学别人的说话框架」（只记句式，不改人格卡）。 |
 | style.js | 学说法：只学目标的人怎么说话（框架），进提示词当参考 |
+| talk-digest.js | TALK_DIGEST_EXT：每天 23:50 把「谈心」片段压成 3 行写进记忆卡。 |
 | tech-notes.js | src/ext/tech-notes.js |
+| utterances.js | utterances.js —— 她说的话（调试用：汇总她所有发言 + 人工打标） |
 
 ## HTTP 路由（bridge.js 里注册的）
 
@@ -40,38 +53,26 @@
 - `/api/authorize/read`
 - `/api/bili/dynamics/poll`
 - `/api/bili/memory/refresh`
-- `/api/bili/prompt-preview`
 - `/api/bili/share-now`
-- `/api/bili/status`
 - `/api/console/notify-ai`
 - `/api/console/token`
 - `/api/debug/frames`
-- `/api/debug/guard`
-- `/api/debug/promise`
 - `/api/debug/prompt`
-- `/api/debug/related`
 - `/api/debug/sticker-prune`
 - `/api/debug/stylelearn`
 - `/api/dsh/effort`
-- `/api/dsh/model`
 - `/api/greeting/test`
 - `/api/images/message`
 - `/api/memory-card/notify`
 - `/api/mode`
 - `/api/owner-audit`
-- `/api/pending`
 - `/api/preset/sim-prompt`
-- `/api/preset/sim-prompt/backups`
 - `/api/preset/sim-prompt/restore`
-- `/api/presets`
 - `/api/purpose/preview`
 - `/api/purpose/run`
-- `/api/purpose/status`
 - `/api/restart`
 - `/api/role`
 - `/api/role-mode`
-- `/api/roles`
-- `/api/roles/content`
 - `/api/roles/create`
 - `/api/roles/delete`
 - `/api/roles/limit`
@@ -83,7 +84,6 @@
 - `/api/send/reply`
 - `/api/send/voice`
 - `/api/session/reset`
-- `/api/sessions`
 - `/api/slang`
 - `/api/slang/batch-confirm`
 - `/api/slang/batch-delete`
@@ -95,9 +95,10 @@
 - `/api/social`
 - `/api/social/flush`
 - `/api/social/state`
-- `/api/socialV2/active-members`
 - `/api/socialV2/activity`
+- `/api/socialV2/advice`
 - `/api/socialV2/attention`
+- `/api/socialV2/attn-set`
 - `/api/socialV2/check-send`
 - `/api/socialV2/close`
 - `/api/socialV2/collect-sticker`
@@ -118,23 +119,22 @@
 - `/api/socialV2/limit-mute`
 - `/api/socialV2/loop`
 - `/api/socialV2/mark-read`
-- `/api/socialV2/memory`
 - `/api/socialV2/memory-append`
 - `/api/socialV2/memory-clear`
 - `/api/socialV2/memory-remove`
 - `/api/socialV2/memory-update`
-- `/api/socialV2/message-detail`
 - `/api/socialV2/mood`
 - `/api/socialV2/mute`
-- `/api/socialV2/my-recent`
 - `/api/socialV2/names`
 - `/api/socialV2/owner-teach`
+- `/api/socialV2/people`
+- `/api/socialV2/people-mark`
 - `/api/socialV2/person`
 - `/api/socialV2/prompt`
 - `/api/socialV2/qzone-comment`
 - `/api/socialV2/qzone-feed`
 - `/api/socialV2/recall`
-- `/api/socialV2/recent`
+- `/api/socialV2/recalls`
 - `/api/socialV2/record-sent`
 - `/api/socialV2/reset`
 - `/api/socialV2/safetalk`
@@ -144,11 +144,7 @@
 - `/api/socialV2/send-poke`
 - `/api/socialV2/send-sticker`
 - `/api/socialV2/send-voice`
-- `/api/socialV2/slang/query`
 - `/api/socialV2/slang/submit`
-- `/api/socialV2/snapshot`
-- `/api/socialV2/state`
-- `/api/socialV2/states`
 - `/api/socialV2/sticker-frames`
 - `/api/socialV2/sticker-image`
 - `/api/socialV2/sticker-list`
@@ -160,7 +156,6 @@
 - `/api/socialV2/tech-notes`
 - `/api/socialV2/tool-log`
 - `/api/socialV2/tool-log/clear`
-- `/api/socialV2/unread`
 - `/api/socialV2/voices`
 - `/api/socialV2/wait`
 - `/api/socialV2/wake`
@@ -171,19 +166,14 @@
 - `/api/stickers/remark`
 - `/api/stickers/sync`
 - `/api/test-send`
-- `/api/tokens/daily`
-- `/api/tokens/recent`
 - `/api/tokens/reset`
-- `/api/tokens/series`
 - `/api/tokens/summary`
-- `/api/tokens/turns`
 - `/api/voice/list`
 - `/api/voice/packs`
 - `/api/voice/packs/activate`
 - `/api/voice/packs/cancel`
 - `/api/voice/packs/clean`
 - `/api/voice/packs/cloud-config`
-- `/api/voice/packs/cloud-stats`
 - `/api/voice/packs/enable`
 - `/api/voice/packs/import`
 - `/api/voice/packs/import-cancel`
@@ -209,8 +199,9 @@
 - `/active`
 - `/cost`
 - `/half`
-- `/help`
 - `/mood`
+- `/mute`
+- `/muted`
 - `/new`
 - `/off`
 - `/offpeak`
@@ -232,20 +223,20 @@
 - `/加油`
 - `/只听主人`
 - `/同意头像`
-- `/命令`
 - `/好友`
 - `/好友列表`
 - `/好友申请`
 - `/学`
 - `/学习`
 - `/学习一个`
-- `/帮助`
 - `/开机`
 - `/心情`
 - `/正常`
 - `/花费`
 - `/谷价`
 - `/重启`
+- `/静音`
+- `/静音列表`
 
 ## 脚本（scripts/）
 
@@ -256,8 +247,11 @@
 - `scripts/bug-reminder.mjs`
 - `scripts/build-agent-preset-patches.mjs`
 - `scripts/check-onebot-status.mjs`
+- `scripts/check-routes.mjs`
 - `scripts/check-session-integrity.mjs`
+- `scripts/check-tool-mentions.mjs`
 - `scripts/clean-dead-workspaces.mjs`
+- `scripts/clean-media.sh`
 - `scripts/console-ui-fixture.mjs`
 - `scripts/context-call-chain-report.mjs`
 - `scripts/context-telemetry-report.mjs`
@@ -266,14 +260,27 @@
 - `scripts/daily-stats.mjs`
 - `scripts/detect-profile.mjs`
 - `scripts/diagnose-acl.mjs`
+- `scripts/digest-talks.mjs`
 - `scripts/dsh-modules.mjs`
 - `scripts/dsh-tool-names.mjs`
+- `scripts/dump-manifests.mjs`
+- `scripts/eval-golden.mjs`
 - `scripts/gen-index.mjs`
+- `scripts/group-digest.mjs`
 - `scripts/harden-state-acl.mjs`
+- `scripts/human-report.mjs`
 - `scripts/install-session-guard.mjs`
 - `scripts/make-manifest.mjs`
+- `scripts/media-stats.mjs`
+- `scripts/memory-archive.mjs`
+- `scripts/migrate-group-policy.mjs`
+- `scripts/migrate-memory-key.mjs`
+- `scripts/migrate-rules.mjs`
 - `scripts/patch-dsh-session-guard.mjs`
 - `scripts/patch-snowluma-sdk.mjs`
+- `scripts/portable-export.mjs`
+- `scripts/portable-verify.mjs`
+- `scripts/preset-mode.mjs`
 - `scripts/privacy-rules-lib.mjs`
 - `scripts/privacy-scan.mjs`
 - `scripts/probe-020-protocol.mjs`
@@ -290,13 +297,18 @@
 - `scripts/publish.sh`
 - `scripts/purpose-inspect.mjs`
 - `scripts/release-manifest.mjs`
+- `scripts/replay-hooks.mjs`
 - `scripts/restart-bridge.sh`
 - `scripts/scan-dsh-tool-names.mjs`
 - `scripts/selfcheck.mjs`
 - `scripts/send-test-group.mjs`
 - `scripts/send-voice.mjs`
 - `scripts/setup-dsh.mjs`
+- `scripts/snap-split.mjs`
 - `scripts/snapshot.mjs`
+- `scripts/speak-policy-report.mjs`
+- `scripts/speak-policy-smoke.mjs`
+- `scripts/sticker-audit.mjs`
 - `scripts/sync-dsh-port.mjs`
 - `scripts/tag-stickers.mjs`
 - `scripts/test-action-planner.mjs`
@@ -396,6 +408,7 @@
 - `scripts/test-snowluma-conn.mjs`
 - `scripts/test-snowluma-startup-warning.mjs`
 - `scripts/test-snowluma-upstream-health.mjs`
+- `scripts/test-speak-policy.mjs`
 - `scripts/test-sticker-semantics.mjs`
 - `scripts/test-stickers.mjs`
 - `scripts/test-token-budget-bridge.mjs`
@@ -442,9 +455,12 @@
 
 ## 定时器
 
+- `sanye-digest.service`
 - `sanye-selfcheck.service`
-- `sanye-stats.service`
 - `sanye-bug-reminder.service`
+- `sanye-stats.service`
+- `sanye-media-clean.service`
+- `sanye-memarchive.service`
 
 ## 补丁标记（出现次数）
 
@@ -452,78 +468,100 @@
 |---|---|
 | `NEXT_PATCH` | 11 |
 | `STYLE_PATCH` | 11 |
+| `SPEAK_POLICY_PATCH` | 9 |
 | `EXT_PATCH` | 8 |
-| `PROFILE_PATCH` | 8 |
 | `MEMSCOPE_PATCH` | 7 |
 | `LOOPS_PATCH` | 7 |
-| `VIEW_STICKER_PATCH` | 6 |
+| `PROFILE_PATCH` | 6 |
 | `CHANNEL_CAPS_PATCH` | 5 |
 | `GROUPRATE_PATCH` | 5 |
-| `VOICE_PATCH` | 4 |
+| `VIEW_STICKER_PATCH` | 5 |
 | `BILISTUDY_PATCH` | 4 |
-| `RELATEDMEM_PATCH` | 4 |
 | `QZONE_FEED_PATCH` | 4 |
 | `STYLE_GATE_PATCH` | 4 |
 | `IMPR_PATCH` | 4 |
+| `VOICE_PATCH` | 3 |
 | `QUIET_PATCH` | 3 |
 | `STICKER_CAP_PATCH` | 3 |
 | `EXTAUTH_PATCH` | 3 |
+| `PEOPLE_PATCH` | 3 |
 | `NAMES_PATCH` | 3 |
 | `ECONOMY_PATCH` | 3 |
-| `PROMISE_PATCH` | 3 |
-| `BOOST_PATCH` | 3 |
+| `RELATEDMEM_PATCH` | 3 |
 | `GROUPSUM_PATCH` | 3 |
 | `FAVBYBV_PATCH` | 2 |
+| `BOTDETECT_PATCH` | 2 |
 | `RECALL_FUZZY_PATCH` | 2 |
+| `SIDECAR_PATCH` | 2 |
+| `ATTNSET_PATCH` | 2 |
 | `PRIVATEONLY_PATCH` | 2 |
 | `CHANNEL_ALIAS_PATCH` | 2 |
-| `FACE_NAME_PATCH` | 2 |
 | `QZONE_PATCH` | 2 |
 | `STICKER_AUTOADD_PATCH` | 2 |
 | `LEARNMODE_PATCH` | 2 |
 | `ATTENTION_PATCH` | 2 |
+| `ADVICE_PATCH` | 2 |
 | `OWNERTEACH_PATCH` | 2 |
 | `TECHNOTES_PATCH` | 2 |
-| `ANIM_STILL_PATCH` | 2 |
 | `TOOLJSON_RETRY_PATCH` | 2 |
 | `STUDYNOTE_PATCH` | 2 |
 | `STYLE_TRIGGER_PATCH` | 2 |
+| `BOOST_PATCH` | 2 |
+| `MUTE_CMD_PATCH` | 2 |
+| `SAMPLE_PATCH` | 2 |
+| `PROMISE_PATCH` | 2 |
 | `INVERTED_INDEX_PATCH` | 2 |
 | `MID_FALLBACK_PATCH` | 1 |
 | `DEDE_COOKIE_PATCH` | 1 |
 | `PENDING_STATE_PATCH` | 1 |
 | `HASWATCHED_PATCH` | 1 |
+| `G2_REPLY_TARGET_PATCH` | 1 |
+| `PLUGINS_PATCH` | 1 |
 | `ALLOW_HOT_PATCH` | 1 |
 | `STICKER_TMPPATH_PATCH` | 1 |
 | `STICKER_KIND_PATCH` | 1 |
+| `STICKER_ID_PATCH` | 1 |
 | `BACKLOG_PRIVATE_ONLY_PATCH` | 1 |
 | `DBGPROMPT_PATCH` | 1 |
 | `RECALL_TOUCH_PATCH` | 1 |
 | `MUTE_PATCH` | 1 |
 | `WIDEWINDOW_PATCH` | 1 |
+| `SIDECAR_ENTRY_PATCH` | 1 |
 | `OWNER_RELABEL_PATCH` | 1 |
 | `RECALL_RULE_PATCH` | 1 |
+| `GROUP_CORE_PATCH` | 1 |
+| `LANGSPEC_PATCH` | 1 |
+| `DIGEST_PATCH` | 1 |
 | `TELLOWNER_PATCH` | 1 |
 | `WALLET_PATCH` | 1 |
+| `RELMEM_V2_PATCH` | 1 |
 | `CACHEORDER_PATCH` | 1 |
 | `COSTTEXT_PATCH` | 1 |
 | `GAPQUIET_PATCH` | 1 |
 | `BILILINK_PATCH` | 1 |
 | `CMD_LINE_PATCH` | 1 |
+| `CMD_PREFIX_PATCH` | 1 |
+| `MUTE_BY_NAME_PATCH` | 1 |
+| `KW_CMD_PATCH` | 1 |
+| `STATUS_CMD_PATCH` | 1 |
+| `POKE_LITE_PATCH` | 1 |
 | `CFGSNAP_PATCH` | 1 |
 | `TONE_PATCH` | 1 |
 | `QZONE_REPLY_PATCH` | 1 |
 | `ABSTIME_PATCH` | 1 |
 | `DISPLAYONLY_PATCH` | 1 |
-| `MOODV2_PATCH` | 1 |
+| `MOODV3_PATCH` | 1 |
 | `IDENTITY_RELABEL_PATCH` | 1 |
 | `STICKER_W_PATCH` | 1 |
+| `STYLE_SHORT_PATCH` | 1 |
+| `REPLYONLY_PATCH` | 1 |
 | `MEMCARD_ALIGN_PATCH` | 1 |
 | `OWNERONLY_GATE_PATCH` | 1 |
 | `FRIEND_BATCH_PATCH` | 1 |
 | `QZONE_WATCH_PATCH` | 1 |
 | `ASSOC_PATCH` | 1 |
 | `STICKER_TODO_PATCH` | 1 |
+| `HOT_ENABLED_PATCH` | 1 |
 | `STYLE_NOW_PATCH` | 1 |
 | `STYLE_EXEMPT_PATCH` | 1 |
 | `STYLE_INJECT_PATCH` | 1 |

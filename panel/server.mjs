@@ -4,6 +4,14 @@
 // - 接口：/api/*（只监听 127.0.0.1，经 SSH 隧道访问；所有写操作要 X-Her-Token）
 // - 与终端共用同一份功能注册表 /opt/her/features.json，加功能只加一行
 import fs from 'node:fs';
+
+// IGNORE_GROUPS：三档「怎么回」映射（与 src/lib/group-ignore.js 保持一致；部署目录没有 src/，故在本文件内联）
+function groupModeSettings(mode) {
+  if (mode === 'ignore') return { ignore: true, wake: null };
+  if (mode === 'normal') return { ignore: false, wake: { mode: 'active', triggers: { atMention: true, nameMention: true, poke: true, anyMessage: true, question: true, probability: 0.05 } } };
+  if (mode === 'called') return { ignore: false, wake: { mode: 'active', triggers: { atMention: true, nameMention: true, poke: true, anyMessage: false, question: false, probability: 0 } } };
+  return null;
+}
 import path from 'node:path';
 import http from 'node:http';
 import net from 'node:net';
@@ -717,6 +725,32 @@ const server = http.createServer(async (req, res) => {
       }
       const r = await api('/api/socialV2/mute', 'POST', { action: 'list' });
       return send(res, 200, r || { ok: false });
+    }
+    if (p === '/api/ignore-groups') { // IGNORE_GROUPS：完全不看的群
+      if (!tokOk(req.headers['x-her-token'])) return send(res, 401, { ok: false, error: '需要口令' });
+      const c2 = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8'));
+      const list = Array.isArray(c2.socialV2?.ignoreGroups) ? c2.socialV2.ignoreGroups.map(String) : [];
+      return send(res, 200, { ok: true, groups: list });
+    }
+    if (p === '/api/group-mode') { // IGNORE_GROUPS：三档「怎么回」
+      if (!tokOk(req.headers['x-her-token'])) return send(res, 401, { ok: false, error: '需要口令' });
+      if (req.method !== 'POST') return send(res, 405, { ok: false, error: '只支持 POST' });
+      const body = await readBody(req);
+      const gid = String(body.group || '').replace('group:', '');
+      if (!/^\d+$/.test(gid)) return send(res, 400, { ok: false, error: 'group 必须是群号' });
+      const m = groupModeSettings(body.mode);
+      if (!m) return send(res, 400, { ok: false, error: 'mode 只能是 normal/called/ignore' });
+      const c2 = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8'));
+      c2.socialV2 = c2.socialV2 || {};
+      const list = new Set((Array.isArray(c2.socialV2.ignoreGroups) ? c2.socialV2.ignoreGroups : []).map(String));
+      if (m.ignore) list.add(gid); else list.delete(gid);
+      c2.socialV2.ignoreGroups = [...list];
+      writeJsonAtomic(CFG_PATH, c2);
+      if (m.wake) {
+        const r = await api('/api/socialV2/wake-config', 'POST', { key: 'group:' + gid, config: m.wake });
+        if (!r || r.ok === false) return send(res, 400, { ok: false, error: (r && r.error) || '唤醒配置没写成' });
+      }
+      return send(res, 200, { ok: true, group: gid, mode: body.mode, ignored: m.ignore, wake: m.wake || null });
     }
     if (p === '/api/learn') { // LEARN_MODE_UI：学习模式（只看不聊）
       if (!tokOk(req.headers['x-her-token'])) return send(res, 401, { ok: false, error: '需要口令' });

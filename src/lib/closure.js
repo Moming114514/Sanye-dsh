@@ -172,3 +172,16 @@ export function createClosureClassifier({
 
   return { closureConfigV2, assessClosureV2, closurePromptLineV2, closeConversationV2, noteClosureReopenV2 };
 }
+
+/**
+ * 主人私聊在收尾冷却期内仍要醒：只有他本人私聊的新消息触发时才放行；
+ * 主动机会（proactiveCheck）、群聊、其他人私聊都照旧受冷却限制。
+ */
+export function ownerPrivateBypass({ key, reason, ownerQQ, config, record, now = Date.now() } = {}) {
+  if (config?.socialV2?.cooldown?.ownerPrivateBypass === false) return false;
+  const k = String(key ?? '');
+  if (!k.startsWith('private:') || k !== 'private:' + String(ownerQQ ?? '')) return false;
+  const base = String(reason ?? '').split(':')[0];
+  if (!['private', 'pendingWakeKey', 'replyCheck'].includes(base)) return false;
+  return Boolean(record && Number(record.cooldownUntil) > Number(now));
+}

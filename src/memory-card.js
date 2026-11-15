@@ -1286,6 +1286,52 @@ export function addMemoryRecord(card, input, config = {}, now = Date.now()) {
 }
 
 /** 被提到 = 复习：刷新相关记忆的 lastSeenAt / recallCount。 */
+export const PIN_KEYWORDS = ['喜欢', '爱你', '表白', '答应', '保证', '说好了', '约定', '第一次', '纪念日', '生日', '住院', '和好', '别离开'];
+
+/** 主人私聊命中钉子词：把相关条目钉住；没有相关条目就把这句话本身钉住。 */
+export function autoPinOwnerMemory(card, text, config = {}, now = Date.now()) {
+  const t = String(text || '');
+  const hit = PIN_KEYWORDS.filter((k) => t.includes(k));
+  if (!hit.length) return [];
+  const picked = [];
+  for (const record of card.records) {
+    if (picked.length >= 2) break;
+    if (record.supersededBy) continue;
+    const body = `${record.title || ''} ${record.text || ''}`;
+    if (hit.some((k) => body.includes(k))) { record.pinned = true; record.importance = Math.max(95, Number(record.importance) || 0); record.clarity = 'vivid'; record.lastSeenAt = iso(now); picked.push(record.key); }
+  }
+  if (!picked.length) {
+    const key = '钉子-' + new Date(now).toISOString().slice(0, 10) + '-' + hash(hit[0] + '|' + t, 6);
+    addManualMemory(card, { text: short(t, 120), title: '钉子：' + hit[0], why: '他说过「' + hit.slice(0, 2).join('、') + '」', key, importance: 95, tags: ['pin'] }, config, now);
+    const rec = card.records.find((r) => r.key === key);
+    if (rec) { rec.pinned = true; rec.importance = 95; rec.clarity = 'vivid'; }
+    picked.push(key);
+  }
+  return picked;
+}
+
+export function pinMemory(card, { text = '', why = '', replaceId = '' } = {}, config = {}, now = Date.now()) {
+  const t = String(text || '').trim();
+  if (!t) return { ok: false, reason: '没有内容' };
+  const day = new Date(now).toISOString().slice(0, 10);
+  const todayCount = card.records.filter((r) => String(r.key || '').startsWith('钉子-' + day + '-')).length;
+  if (todayCount >= 5) return { ok: false, reason: '今天钉满了，明天再说' };
+  const key = '钉子-' + day + '-' + hash(t, 6);
+  if (replaceId) {
+    const old = card.records.find((r) => r.id === replaceId || r.key === replaceId);
+    if (old) { old.pinned = false; old.importance = Math.min(Number(old.importance) || 60, 60); }
+  }
+  addManualMemory(card, { text: t, title: '钉子', why: why || '他要求记住', key, importance: 95, tags: ['pin'] }, config, now);
+  const rec = card.records.find((r) => r.key === key);
+  if (rec) { rec.pinned = true; rec.importance = 95; rec.clarity = 'vivid'; }
+  const pins = card.records.filter((r) => r.pinned && !r.supersededBy);
+  if (pins.length > 80) {
+    const worst = pins.slice().sort((x, y) => (Number(x.importance) || 0) - (Number(y.importance) || 0))[0];
+    if (worst) { worst.pinned = false; worst.importance = Math.min(Number(worst.importance) || 60, 60); }
+  }
+  return { ok: true, key, pinned: pins.length };
+}
+
 export function touchMemories(card, text, now = Date.now()) {
   const haystack = String(text ?? '');
   if (haystack.length < 4) return 0;
@@ -1571,7 +1617,7 @@ export function targetClarity(record, config = {}, now = Date.now()) {
     return 'forgotten';
   }
   let retention = Number(record.importance) || 0;
-  retention += Math.min(12, (Number(record.recallCount) || 0) * 2);
+  retention += Math.min(12, (Number(record.recallCount) || 0) * 3);
   if (ageDays <= cfg.recentDays) retention += 18;
   if (sinceSeenDays <= 2) retention += 8;
   const penaltyRate = ownerImportant(record, cfg) || protectedInitial ? 0.12 : 0.35;
@@ -1741,6 +1787,8 @@ function recordLine(record, { platform = 'qq', full = false } = {}) {
     const reply = redactForMemory(record.botReply, { scope, maxChars: 160 });
     body += ` → 她回：${short(reply, record.clarity === 'vivid' ? 160 : 100)}`;
   }
+  const recallN = Number(record.recallCount) || 0;
+  if (recallN > 0) body += `（你之前想起过 ${recallN} 次）`;
   const head = `- ${dateOnly(record.createdAt)} [${CLARITY_LABEL[record.clarity] ?? '清楚'}] `;
   return full ? `${head}${body}（重要 ${record.importance}）` : `${head}${body}`;
 }

@@ -1,8 +1,8 @@
 {
  "schema": "snap-code/v1",
- "at": "2026-11-07T13:13:30.191Z",
+ "at": "2026-11-15T05:48:16.689Z",
  "tools": {
-  "count": 50,
+  "count": 51,
   "names": [
    "note_tech",
    "qq_close_conversation",
@@ -31,6 +31,7 @@
    "qq_memory_query",
    "qq_memory_remove",
    "qq_person_note",
+   "qq_pin_memory",
    "qq_qzone_comment",
    "qq_qzone_feed",
    "qq_read_group_recent",
