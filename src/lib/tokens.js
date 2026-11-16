@@ -262,9 +262,14 @@ export function createTokenGuard({
   function tokenGuardSendBlock(key, st, count = 1, opts = {}) {
     const g = tokenGuardCfg();
     const capBySpeak = Math.max(0, Math.round(Number(opts?.maxOutbound) || 0));
-    const g2 = capBySpeak
-      ? { ...g, maxOutboundPerTurn: Math.min(Math.max(1, Math.round(Number(g.maxOutboundPerTurn) || 8)), capBySpeak) }
-      : g;
+    const ownerPrivate = cfg?.socialV2?.tokenGuard?.ownerPrivateExempt !== false
+      && String(key) === `private:${cfg?.ownerQQ}`;
+    const ownerCap = Math.max(1, Math.round(Number(cfg?.socialV2?.tokenGuard?.ownerMaxOutboundPerTurn) || 30));
+    const g2 = ownerPrivate
+      ? { ...g, maxOutboundPerTurn: ownerCap } // OWNER_OUTBOUND：主人私聊单轮上限单独放宽
+      : capBySpeak
+        ? { ...g, maxOutboundPerTurn: Math.min(Math.max(1, Math.round(Number(g.maxOutboundPerTurn) || 8)), capBySpeak) }
+        : g;
     if (g.enabled === false) return null;
     const r = evaluateOutbound({ used: Number(st?.tokenTurnSent) || 0, count, guard: g2 });
     if (r.blocked) {

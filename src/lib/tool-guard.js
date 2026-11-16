@@ -21,7 +21,7 @@ export const RED_TOOLS = new Set([
 // resolveKey(token) 由调用方注入（MCP 侧用 /api/status 反查会话 key）。
 export function createPermGuard({ resolveKey, ownerQQ, log = console.error } = {}) {
   const ownerPrivate = ownerQQ ? `private:${ownerQQ}` : '';
-  return async function permCheck(name, args) {
+  const permCheck = async function permCheck(name, args) {
     const tool = String(name || '');
     if (!RED_TOOLS.has(tool)) return null;
     const token = String(args?.token || '');
@@ -34,11 +34,18 @@ export function createPermGuard({ resolveKey, ownerQQ, log = console.error } = {
       isError: true,
     };
   };
+  permCheck.resolveKey = resolveKey; // TOOL_LIMIT_OWNER：限额层复用同一个会话反查
+  return permCheck;
 }
 export const YELLOW_TOOLS = new Set([
   'qq_mark_read', 'qq_close_conversation', 'qq_memory_append', 'qq_memory_remove',
   'qq_slang_submit', 'qq_learn_from_owner', 'qq_collect_sticker', 'qq_sticker_note',
   'qq_set_sticker_remark', 'qq_style_note', 'qq_person_note', 'qq_report_feedback', 'note_tech',
+]);
+
+// UNLIMITED_YELLOW：收尾/已读/记忆写入这类内部工具，不设日限额（不是刷屏入口）
+export const UNLIMITED_YELLOW = new Set([
+  'qq_close_conversation', 'qq_mark_read', 'qq_memory_append', 'qq_memory_remove', 'note_tech',
 ]);
 
 export const DEFAULT_TOOL_LIMITS = {
@@ -48,7 +55,7 @@ export const DEFAULT_TOOL_LIMITS = {
 };
 
 // 黄级工具日限额：~/.dsh/surfcore/state/tool-calls.json { day, counts:{tool:n} }，东八区日切。
-export function createToolLimiter({ stateDir, getCfg = () => ({}), now = () => Date.now(), log = console.error } = {}) {
+export function createToolLimiter({ stateDir, getCfg = () => ({}), now = () => Date.now(), resolveKey = null, log = console.error } = {}) {
   const file = path.join(stateDir, 'tool-calls.json');
   const dayKey = (ms) => new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 10);
   const load = (day) => {
@@ -67,6 +74,7 @@ export function createToolLimiter({ stateDir, getCfg = () => ({}), now = () => D
     } catch (err) { log(`[权限] 计数写盘失败 ${err?.message ?? err}`); }
   };
   const limitOf = (name) => {
+    if (UNLIMITED_YELLOW.has(String(name || ''))) return 0;
     const cfg = getCfg() || {};
     const custom = cfg?.socialV2?.toolLimits;
     if (custom && Number(custom[name]) > 0) return Number(custom[name]);
@@ -74,7 +82,17 @@ export function createToolLimiter({ stateDir, getCfg = () => ({}), now = () => D
     if (YELLOW_TOOLS.has(name)) return 100;
     return 0;
   };
-  function toolLimit(name) {
+  async function sessionKeyOf(args) {
+    if (typeof resolveKey !== 'function') return '';
+    try { return String((await resolveKey(String(args?.token || ''))) || ''); } catch { return ''; }
+  }
+  async function ownerPrivateCall(args) {
+    const oq = getCfg()?.ownerQQ;
+    if (!oq) return false;
+    const key = await sessionKeyOf(args);
+    return key === `private:${oq}`; // TOOL_LIMIT_OWNER：主人私聊不计黄级日限额
+  }
+  function toolLimitNow(name) {
     // 只判额度，不计数：失败/超时不占额度，成功后由 after 记一次。
     const tool = String(name || '');
     if (RED_TOOLS.has(tool)) return null; // 红级走 perm 原逻辑，不叠加限额
@@ -95,8 +113,13 @@ export function createToolLimiter({ stateDir, getCfg = () => ({}), now = () => D
     }
     return null;
   }
+  // 没接会话反查时保持同步返回（老测试/老调用方依赖）；接了才走异步主人判断。
+  function toolLimit(name, args = {}) {
+    if (typeof resolveKey !== 'function') return toolLimitNow(name);
+    return (async () => ((await ownerPrivateCall(args)) ? null : toolLimitNow(name)))();
+  }
 
-  toolLimit.after = (name, args, result) => {
+  function afterNow(name, result) {
     if (result?.isError) return; // 失败不计数
     const tool = String(name || '');
     if (RED_TOOLS.has(tool)) return;
@@ -106,8 +129,13 @@ export function createToolLimiter({ stateDir, getCfg = () => ({}), now = () => D
     const st = load(day);
     st.counts[tool] = Number(st.counts[tool] || 0) + 1;
     save(st);
+  }
+  toolLimit.after = (name, args, result) => {
+    if (typeof resolveKey !== 'function') return afterNow(name, result);
+    return (async () => { if (!(await ownerPrivateCall(args))) afterNow(name, result); })();
   };
 
+  toolLimit.setResolveKey = (fn) => { resolveKey = typeof fn === 'function' ? fn : null; };
   return toolLimit;
 }
 
@@ -281,13 +309,16 @@ export function installToolGuard(server, { log = console.error, schemas = new Ma
     };
   }
 
+  if (limit && typeof limit.setResolveKey === 'function') {
+    try { limit.setResolveKey(perm && typeof perm.resolveKey === 'function' ? perm.resolveKey : null); } catch {}
+  }
   handlers.set('tools/call', async (request, extra) => {
     if (perm) {
       const denied = await perm(request?.params?.name, request?.params?.arguments);
       if (denied) return denied;
     }
     if (limit) {
-      const limited = limit(request?.params?.name, request?.params?.arguments);
+      const limited = await limit(request?.params?.name, request?.params?.arguments);
       if (limited) return limited;
     }
     if (sticker) {

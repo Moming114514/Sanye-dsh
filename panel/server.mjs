@@ -732,7 +732,7 @@ const server = http.createServer(async (req, res) => {
       const list = Array.isArray(c2.socialV2?.ignoreGroups) ? c2.socialV2.ignoreGroups.map(String) : [];
       return send(res, 200, { ok: true, groups: list });
     }
-    if (p === '/api/group-mode') { // IGNORE_GROUPS：三档「怎么回」
+    if (p === '/api/group-mode') { // GROUP_MODE_SYNC：三档「怎么回」，以 group-policy 为准
       if (!tokOk(req.headers['x-her-token'])) return send(res, 401, { ok: false, error: '需要口令' });
       if (req.method !== 'POST') return send(res, 405, { ok: false, error: '只支持 POST' });
       const body = await readBody(req);
@@ -740,17 +740,59 @@ const server = http.createServer(async (req, res) => {
       if (!/^\d+$/.test(gid)) return send(res, 400, { ok: false, error: 'group 必须是群号' });
       const m = groupModeSettings(body.mode);
       if (!m) return send(res, 400, { ok: false, error: 'mode 只能是 normal/called/ignore' });
+
+      // 1) ignoreGroups（完全不看）与旧的 wakeConfig 即时生效
       const c2 = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8'));
       c2.socialV2 = c2.socialV2 || {};
       const list = new Set((Array.isArray(c2.socialV2.ignoreGroups) ? c2.socialV2.ignoreGroups : []).map(String));
       if (m.ignore) list.add(gid); else list.delete(gid);
       c2.socialV2.ignoreGroups = [...list];
       writeJsonAtomic(CFG_PATH, c2);
-      if (m.wake) {
-        const r = await api('/api/socialV2/wake-config', 'POST', { key: 'group:' + gid, config: m.wake });
-        if (!r || r.ok === false) return send(res, 400, { ok: false, error: (r && r.error) || '唤醒配置没写成' });
+
+      const key = 'group:' + gid;
+      const wakeOf = (states) => {
+        const arr = (states && (states.states || states.conversations)) || [];
+        const hit = arr.find && arr.find((x) => String(x && x.key || '') === key);
+        return hit && hit.wakeConfig ? hit.wakeConfig : null;
+      };
+      const wakeFor = (mode) => (mode === 'mention' || mode === 'silent')
+        ? { mode: 'active', triggers: { atMention: true, nameMention: true, poke: true, anyMessage: false, question: false, probability: 0 } }
+        : { mode: 'active', triggers: { atMention: true, nameMention: true, poke: true, anyMessage: true, question: true, probability: 0.05 } };
+
+      // 2) 写 group-policy（桥接会再投影回 wakeConfig；未启用时退回老静音接口）
+      if (!m.ignore) {
+        await api('/api/socialV2/mute', 'POST', { action: body.mode === 'called' ? 'mute' : 'unmute', key }).catch(() => {});
       }
-      return send(res, 200, { ok: true, group: gid, mode: body.mode, ignored: m.ignore, wake: m.wake || null });
+      if (m.wake) {
+        const r0 = await api('/api/socialV2/wake-config', 'POST', { key, config: m.wake });
+        if (!r0 || r0.ok === false) return send(res, 400, { ok: false, error: (r0 && r0.error) || '唤醒配置没写成' });
+      }
+
+      // 3) 立刻回读：两者不一致就以 group-policy 为准再写一次 wakeConfig
+      let synced = false;
+      if (!m.ignore) {
+        try {
+          let pm = '';
+          try {
+            const pf = JSON.parse(fs.readFileSync(path.join(STATE, 'group-policy.json'), 'utf8'));
+            pm = String((((pf && pf.groups) || {})[gid] || {}).mode || '');
+          } catch {}
+          const st = await api('/api/socialV2/states');
+          const wc = wakeOf(st);
+          const want = wakeFor(pm);
+          const any = !!(wc && wc.triggers && wc.triggers.anyMessage === true);
+          const wantAny = want.triggers.anyMessage === true;
+          if (pm && (any !== wantAny)) {
+            const r1 = await api('/api/socialV2/wake-config', 'POST', { key, config: want });
+            synced = !!(r1 && r1.ok !== false);
+          } else if (pm) {
+            synced = true;
+          }
+        } catch (e) {
+          return send(res, 200, { ok: true, group: gid, mode: body.mode, ignored: m.ignore, synced: false, note: '回读失败：' + (e.message || '未知') });
+        }
+      }
+      return send(res, 200, { ok: true, group: gid, mode: body.mode, ignored: m.ignore, synced });
     }
     if (p === '/api/learn') { // LEARN_MODE_UI：学习模式（只看不聊）
       if (!tokOk(req.headers['x-her-token'])) return send(res, 401, { ok: false, error: '需要口令' });
