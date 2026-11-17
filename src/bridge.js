@@ -10189,6 +10189,7 @@ const fishGroupNames = new Map(); // groupId -> group_name（'' = 查不到）
    * 用户不需要从一句“频率超限”里猜是哪项设置。
    */
   function sendRateLimitInfo(key, st, sendCfg, addCount = 1) {
+    if (String(key) === `private:${cfg?.ownerQQ}`) return null; // OWNER_SENDRATE：主人私聊不设发送频率上限
     const now = Date.now();
     const maxPerMinute = Number(sendCfg?.maxSendPerMinute) || 0;
     const maxPerHour = Number(sendCfg?.maxSendPerHour) || 0;
