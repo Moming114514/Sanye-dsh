@@ -33,23 +33,36 @@ assert.deepEqual(detectMoodEvents('[拍一拍] 拍了拍你'), ['poked']);
 assert.deepEqual(detectMoodEvents('这个 B 站视频讲得不错'), ['watchedVideo']);
 assert.deepEqual(detectMoodEvents('哦'), ['ignored']);
 
-// 3) 回落：每小时 2%，3 小时掉掉约 6% 的差距
+// 3) 回落：双向回归，半衰期 1.5 小时（MOOD_DECAY2）
 {
   const t0 = 1_760_000_000_000;
+  const half = Math.pow(0.5, 3 / 1.5); // 3 小时后还剩 25% 差距
   const st = { values: { ...base(), happy: 100, excited: 60 }, lastDecayAt: t0 };
   decayMood(st, t0 + 3 * 3600 * 1000);
-  const happyGap = 100 - 34;
-  assert.ok(near((100 - st.values.happy) / happyGap, 0.06, 1e-9), `happy 掉了 ${(100 - st.values.happy) / happyGap}`);
-  assert.ok(near((60 - st.values.excited) / (60 - 30), 0.06, 1e-9));
-  // 低于基线不拉高
-  assert.ok(st.values.happy > 34);
-  const low = { values: { ...base(), happy: 20 }, lastDecayAt: t0 };
+  assert.ok(near(st.values.happy, 34 + (100 - 34) * half, 1e-6), `happy=${st.values.happy}`);
+  assert.ok(near(st.values.excited, 30 + (60 - 30) * half, 1e-6), `excited=${st.values.excited}`);
+  // 低于基线的要往回升（旧版只降不升，calm/focused 会永久卡 0）
+  const low = { values: { ...base(), calm: 0, happy: 20 }, lastDecayAt: t0 };
   decayMood(low, t0 + 3 * 3600 * 1000);
-  assert.equal(low.values.happy, 20);
+  assert.ok(near(low.values.calm, 26 * (1 - half), 1e-6), `calm=${low.values.calm}`);
+  assert.ok(near(low.values.happy, 34 + (20 - 34) * half, 1e-6), `happy low=${low.values.happy}`);
   // 1 分钟后基本不动
   const st2 = { values: { ...base(), happy: 100 }, lastDecayAt: t0 };
   decayMood(st2, t0 + 60 * 1000);
-  assert.ok(st2.values.happy > 99.9);
+  assert.ok(st2.values.happy > 99.3, `1 分钟掉了 ${100 - st2.values.happy}`);
+}
+
+// 3.5) 边际递减：>80 之后加不动（MOOD_DIMINISH）
+{
+  const hi = base(); hi.happy = 95;
+  moodEvent(hi, 'praised');      // +6 → 95 处打 1.5 折 ≈ +0.9
+  assert.ok(hi.happy < 96.5 && hi.happy > 95, `happy95=${hi.happy}`);
+  const mid = base(); mid.happy = 85;
+  moodEvent(mid, 'praised');     // +6 → 85 处打 3 折 ≈ +1.8
+  assert.ok(mid.happy < 87.5 && mid.happy > 85, `happy85=${mid.happy}`);
+  const lowv = base(); lowv.happy = 40;
+  moodEvent(lowv, 'praised');    // 低位全额 +6
+  assert.equal(lowv.happy, 46);
 }
 
 // 4) 行为联动

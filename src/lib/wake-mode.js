@@ -16,6 +16,9 @@ export function applyModeDefaults(next, triggersInput = {}) {
 // 只有这些「非人类叫醒」的定时/自查唤醒允许安静收尾。
 export const SILENT_ALLOWED_REASONS = Object.freeze(new Set([
   'timeout', 'bootstrap', 'history', 'replyCheck', 'proactive',
+  // SILENCE_OK（2026-11-19）：沉默判断和主动回访都是「机器自己找的时机」，
+  // 没事可说不该逼她开口；原来不在白名单里会被 mustReply=true 强行要求回应。
+  'silenceCheck', 'followUp',
 ]));
 
 export function wakeAllowsSilent(reason, explicit) {

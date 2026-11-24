@@ -1,0 +1,12 @@
+{
+  "title": "亲密轮 v8：开闸 prefill（从零生成→续写）/ 拒写同轮重发 / tail 带 hook+beat / 回原词与口癖 / 尺度文件开关",
+  "files": [
+    "src/llm-direct-runner.js",
+    "state/intimate-tail.json",
+    "state/intimate-lexicon.json",
+    "state/intimate-fail.log"
+  ],
+  "why": "v7 的锚点 sceneRule = _intimate ? INTIMATE_RULE 在真文件里不存在（真实是 _intimate ? ''，RULE 已并入 _userText），v7 作废。v8 按 CONTEXT-for-purge.md §1 原文重写 7 处：①INTIMATE_RULE_V8 追加回原词/用词指到底/五条口癖/结尾动作钩子 ②tail 200→400 字并新增 hook+beat+lastUser+recoverAt ③新增 INTIMATE_REFUSE_RE 与 noteIntimateRefusal 写 intimate-fail.log ④intimateLexicon 读 state/intimate-lexicon.json 切尺度 ⑤scenePrefix 从空串改为 intimatePrime()：v6 把亲密轮 prefill 关死，模型永远从零生成而非续写，这是占 25% 权重的锁 ⑥_userText 加 _recover 分支走 INTIMATE_RULE_MIN ⑦保存点改为拒写检测→同轮重发一次（极简规则+tail，不复用已 abort 的 controller.signal）→仍拒才记 log。不动 tools:[] / INTIMATE_SYSTEM / 380 字×5 切分 / prompt-mode.json / 普通聊天模型",
+  "rollback": "cp src/llm-direct-runner.js.bak-intimate8-* src/llm-direct-runner.js；只关亲密轮 echo '{\"force\":\"normal\"}' > state/prompt-mode.json；清状态 echo '{}' > state/intimate-tail.json",
+  "layer": "prompt"
+}

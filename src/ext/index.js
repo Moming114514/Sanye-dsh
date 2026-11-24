@@ -30,8 +30,11 @@ import * as modOwnerTeach from './owner-teach.js'; // 主人教的说法（OWNER
 import * as modAdviceCapture from './advice-capture.js'; // 建议收集（ADVICE_PATCH）
 import * as modPeople from './people.js'; // 人群档案（PEOPLE_PATCH）
 import * as modUtterances from './utterances.js'; // 她说的话（UTTER_PATCH）
+import * as modTodoWatch from './todo-watch.js'; // TODO_WATCH：他的待办
 import * as modTalkDigest from './talk-digest.js'; // 谈心归档（每天 23:50）
 import * as modQzonePost from './qzone-post.js'; // 说说（QZONE_POST）
+import * as modImpressionEvolve from './impression-evolve.js'; // 印象演化（IMPRESSION_EVOLVE）
+import * as modFollowUp from './follow-up.js'; // 主动回访（FOLLOW_UP）
 
 // 注册顺序 = 没有 manifest 时的兜底顺序（与迁移前一致，保证行为不变）
 const MODULES = [
@@ -60,10 +63,17 @@ const MODULES = [
 // talk-digest 的 175 是未被占用的槽位（紧随 stickers 170）；hooks 为空，不影响提示词注入顺序。
 const EXTRA_MODULES = [
   // talk-digest 不需要钩子，实例只是为了让 extList()/插件清单能列出它；bridge 会另建一份带依赖的实例。
+  { name: 'todo-watch', mod: modTodoWatch, factory: (create) => create({ log: (m) => console.log('[ext:todo] ' + m) }) },
   { name: 'talk-digest', mod: modTalkDigest, factory: (create) => create({}) },
   // qzone-post 的 manifest.order=220：190 已被核外 active-window.js 占用，
   // 契约按 MODULES 下标校验，所以放在 EXTRA 且用未占用槽。
   { name: 'qzone-post', mod: modQzonePost, factory: (create) => create({ log: (m) => console.log('[ext:qzone-post] ' + m) }) },
+  // impression-evolve 的 manifest.order=179（紧接 todo-watch 的 178）：钩子只有 onPrivateMessage，
+  // 不参与提示词注入顺序。写记忆卡的能力由桥接注入（setMemoryWriter）。
+  { name: 'impression-evolve', mod: modImpressionEvolve, factory: (create) => create({ log: (m) => console.log('[ext:impression] ' + m) }) },
+  // follow-up 不带钩子（manifest.order 缺省）：实例只是让 extList() 能列出它，
+  // 桥接会注入 deliverPrompt 并起 30 分钟一次的定时器。
+  { name: 'follow-up', mod: modFollowUp, factory: (create) => create({ log: (m) => console.log('[ext:followup] ' + m) }) },
 ];
 
 function instanceOf(entry) {

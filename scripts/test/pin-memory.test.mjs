@@ -6,12 +6,13 @@ const now = Date.parse('2026-11-15T10:00:00+08:00');
 const card = createEmptyCard(now);
 addManualMemory(card, { text: '我住院那几天你一直陪着', title: '住院', key: 'k-zhuyuan' }, {}, now);
 
-// 命中已有的条目：钉住、importance 95
+// PIN_CURRENT：钉住「他刚说的这一句」，而不是去翻旧记录乱钉
 const a = autoPinOwnerMemory(card, '还记得我住院吗', {}, now);
-assert.ok(a.includes('k-zhuyuan'), '命中住院应钉住原条目');
-const rec = card.records.find((r) => r.key === 'k-zhuyuan');
-assert.equal(rec.pinned, true);
-assert.ok(Number(rec.importance) >= 95);
+assert.equal(a.length, 1, '应该新建一条钉子');
+const pinnedNew = card.records.find((r) => r.key === a[0]);
+assert.equal(pinnedNew.pinned, true);
+assert.ok(Number(pinnedNew.importance) >= 95);
+assert.ok(String(pinnedNew.text || '').includes('住院'), '钉的应该是刚说的这句');
 
 // 没有相关条目：就地新建一条钉子
 const b = autoPinOwnerMemory(card, '我答应你，生日那天一起过', {}, now);

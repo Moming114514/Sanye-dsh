@@ -55,7 +55,7 @@ export function scopedMemoryText({ paths, key = '', config = {}, maxChars = 2800
   const card = loadMemoryCard(paths);
   const { card: filtered, kept, total, mode } = filterCardForSession(card, key, { ownerQQ });
   const cfgN = normalizeMemoryCardConfig(config || {});
-  const text = String(renderMemoryCard(filtered, { platform: 'qq', config: cfgN, maxChars }) || '');
+  const text = String(renderMemoryCard(filtered, { platform: 'qq', config: cfgN, maxChars, channel: mode }) || ''); // INTIMATE_DIGEST
   const out = { text, kept, total, mode };
 
   cache.set(cacheKey, out);

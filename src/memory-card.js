@@ -26,6 +26,7 @@
  *
  * 本文件是纯 Node 模块：桥接进程、插件宿主进程、单测都能直接用。
  */
+import { isProbeKey, probeLog } from './lib/probe-mode.js'; // PROBE_MODE
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1178,7 +1179,7 @@ export function autoMemoryKey(text, tags = []) {
   return head ? `${head}.${tag}` : `memory.${tag}`;
 }
 
-function makeRecord(input, config, now) {
+export function makeRecord(input, config, now) {
   const cfg = normalizeMemoryCardConfig(config);
   const cleanText = redactForMemory(input.text, { scope: input.scope ?? 'qq', maxChars: 600 });
   const cleanTitle = redactForMemory(input.title ?? '', { scope: input.scope ?? 'qq', maxChars: 100 });
@@ -1274,7 +1275,7 @@ export function addMemoryRecord(card, input, config = {}, now = Date.now()) {
   // 条数上限：先丢最不重要、最老的（pinned / 主人重要记忆不动）。
   if (card.records.length > cfg.maxRecords) {
     const removable = card.records
-      .filter((item) => !item.pinned && !item.isInitial && !(item.tags.includes('owner') && item.importance >= cfg.minOwnerImportance))
+      .filter((item) => !item.pinned && !item.isInitial && !(item.tags.includes('owner') && item.importance >= cfg.minOwnerImportance) && (now - timeOf(item.createdAt, 0) > 2 * 86400000))
       .sort((a, b) => (a.importance - b.importance) || (timeOf(a.createdAt, 0) - timeOf(b.createdAt, 0)));
     while (card.records.length > cfg.maxRecords && removable.length) {
       const victim = removable.shift();
@@ -1293,20 +1294,18 @@ export function autoPinOwnerMemory(card, text, config = {}, now = Date.now()) {
   const t = String(text || '');
   const hit = PIN_KEYWORDS.filter((k) => t.includes(k));
   if (!hit.length) return [];
+  // PIN_CURRENT（2026-11-18）：以前是去翻旧记录、按关键词随便挑 2 条钉住，
+  // 结果钉出来的是「最后问一件事，为」这种半截旧话。改成钉他刚说的这一句。
   const picked = [];
-  for (const record of card.records) {
-    if (picked.length >= 2) break;
-    if (record.supersededBy) continue;
-    const body = `${record.title || ''} ${record.text || ''}`;
-    if (hit.some((k) => body.includes(k))) { record.pinned = true; record.importance = Math.max(95, Number(record.importance) || 0); record.clarity = 'vivid'; record.lastSeenAt = iso(now); picked.push(record.key); }
-  }
-  if (!picked.length) {
-    const key = '钉子-' + new Date(now).toISOString().slice(0, 10) + '-' + hash(hit[0] + '|' + t, 6);
-    addManualMemory(card, { text: short(t, 120), title: '钉子：' + hit[0], why: '他说过「' + hit.slice(0, 2).join('、') + '」', key, importance: 95, tags: ['pin'] }, config, now);
-    const rec = card.records.find((r) => r.key === key);
-    if (rec) { rec.pinned = true; rec.importance = 95; rec.clarity = 'vivid'; }
-    picked.push(key);
-  }
+  const key = '钉子-' + new Date(now).toISOString().slice(0, 10) + '-' + hash(hit[0] + '|' + t, 6);
+  addManualMemory(card, {
+    text: short(t.replace(/\s+/g, ' ').trim(), 120),
+    title: '钉子：' + hit[0],
+    why: '他说到「' + hit.slice(0, 2).join('、') + '」',
+    key, importance: 95, tags: ['pin'],
+  }, config, now);
+  const rec = card.records.find((r) => r.key === key);
+  if (rec) { rec.pinned = true; rec.importance = 95; rec.clarity = 'vivid'; picked.push(key); }
   return picked;
 }
 
@@ -1351,6 +1350,26 @@ export function touchMemories(card, text, now = Date.now()) {
 }
 
 /** 一批 QQ inbox 行 → 记忆记录。第一句主人消息会被钉成永久锚点。 */
+// QUESTION_NOISE（2026-11-22）：主人的提问/寒暄不是事实——「你还记得星期三吗」
+// 「三叶为什么觉得我会点巨无霸」这类句子进卡后会被当成她自己的想法。入库和渲染都过滤。
+function looksLikeOwnerQuestion(text) {
+  const t = String(text || '').trim();
+  if (!t) return false;
+  if (/[?？]\s*$/.test(t)) return true;
+  if (/吗\s*$/.test(t)) return true;
+  if (/^你(还)?记(得|不记得)/.test(t)) return true;
+  if (/^你(知道|说|猜|觉得|看看|会不会|是不是|能不能|要不要)/.test(t)) return true;
+  if (/^(在吗|在不在|你好|哈喽|晚安|早安|早|嗨|在干嘛|干嘛呢)\s*[。！!]?$/.test(t)) return true;
+  return false;
+}
+
+function isOwnerRecord(r) {
+  if (!r) return false;
+  if (r.isOwner === true) return true;
+  if (Array.isArray(r.tags) && r.tags.includes('owner')) return true;
+  return String(r.source || '') === 'qq-owner';
+}
+
 export function ingestInboxLines(card, lines, config = {}, now = Date.now()) {
   const cfg = normalizeMemoryCardConfig(config);
   let added = 0;
@@ -1491,6 +1510,11 @@ export function ingestInboxLines(card, lines, config = {}, now = Date.now()) {
     }
 
     let isFirst = false;
+    // CHAT_NOISE（2026-11-21）：主人的提问/寒暄不当作记忆事实入库——
+    // 之前整卡被「和主人：你还记得星期三的事吗」这类原话塞满，真正的事实反而被挤掉。
+    if (isOwner && looksLikeOwnerQuestion(text)) {
+      continue;
+    }
     if (isOwner && !card.meta.firstOwnerRecordId) {
       const existingOwner = card.records
         .filter((record) => record.tags.includes('owner'))
@@ -1507,6 +1531,10 @@ export function ingestInboxLines(card, lines, config = {}, now = Date.now()) {
         isFirst = true;
       }
     }
+    // GROUP_NOISE（2026-11-23）：群聊里别人的闲聊不进记忆卡。
+    // 起因：11-21 一天灌进 1,733 条群聊噪声（importance 8~16），把私聊事实挤出检索名额。
+    // 保留：她自己在群里的发言（上面 qq-self 分支）、主人在群里说的话（isOwner）。
+    if (!isOwner && !isPrivate) continue;
     const source = isOwner ? 'qq-owner' : (isPrivate ? 'qq-private' : 'qq-group');
     const speaker = isOwner ? '主人' : short(item.sender ?? item.senderName ?? '群友', 24) || '群友';
     const result = addMemoryRecord(card, {
@@ -1806,6 +1834,14 @@ function visibleFor(card, platform, cfg) {
   });
 }
 
+// INTIMATE_DIGEST（2026-11-24）：亲密轮的脱敏摘要单独成段——只进私聊、每次最多 1 条。
+// 条目标记：text 以「【亲近】」开头，或 tags 含 intimate（脚本 scripts/intimate-digest.mjs 写入）。
+function isIntimateRecord(r) {
+  if (!r) return false;
+  if (String(r.text || '').startsWith('【亲近】')) return true;
+  return Array.isArray(r.tags) && r.tags.includes('intimate');
+}
+
 function sectionize(card, { platform = 'all', now = Date.now(), config = {} } = {}) {
   const cfg = normalizeMemoryCardConfig(config);
   const visible = visibleFor(card, platform, cfg).filter((item) => !item.displayOnly); // DISPLAYONLY_PATCH：只展示的记忆不进提示词
@@ -1813,6 +1849,7 @@ function sectionize(card, { platform = 'all', now = Date.now(), config = {} } = 
   const anchors = [];
   const initial = [];
   const owner = [];
+  const intimate = []; // INTIMATE_DIGEST
   const recent = [];
   const biliModule = [];
   const qqModule = [];
@@ -1827,7 +1864,9 @@ function sectionize(card, { platform = 'all', now = Date.now(), config = {} } = 
   for (const record of visible.filter((item) => item.pinned && item.firstMet)) push(firstMet, record);
   for (const record of visible.filter((item) => item.pinned && !item.firstMet)) push(anchors, record);
   for (const record of visible.filter((item) => !item.pinned && item.platform !== 'pet' && item.tags.includes('owner') && item.isInitial)) push(initial, record);
-  for (const record of visible.filter((item) => !item.pinned && item.platform !== 'pet' && item.tags.includes('owner') && !item.isInitial)) push(owner, record);
+  for (const record of visible.filter((item) => !item.pinned && item.platform !== 'pet' && item.tags.includes('owner') && !item.isInitial && !isIntimateRecord(item))) push(owner, record); // INTIMATE_DIGEST
+  for (const record of visible.filter((item) => !item.pinned && isIntimateRecord(item))) push(intimate, record); // INTIMATE_DIGEST
+
   for (const record of visible.filter((item) => !item.pinned && item.platform !== 'pet' && !item.tags.includes('owner') && !item.isInitial)) {
     const age = (now - timeOf(record.createdAt, now)) / DAY_MS;
     if (age <= cfg.recentDays) push(recent, record);
@@ -1855,6 +1894,7 @@ function sectionize(card, { platform = 'all', now = Date.now(), config = {} } = 
     anchors: anchors.sort(byImportance),
     initial: initial.sort((a, b) => timeOf(a.createdAt, 0) - timeOf(b.createdAt, 0)),
     owner: owner.sort(byImportance),
+    intimate: intimate.sort(byRecent), // INTIMATE_DIGEST
     recent: recent.sort(byRecent),
     biliModule: biliModule.sort(byImportance),
     qqModule: qqModule.sort(byImportance),
@@ -1871,20 +1911,26 @@ function sectionize(card, { platform = 'all', now = Date.now(), config = {} } = 
 export function renderMemoryCard(card, options = {}) {
   const platform = options.platform === 'bili' ? 'bili' : (options.platform === 'qq' ? 'qq' : 'all');
   const full = options.full === true;
+  const channel = options.channel === 'group' ? 'group' : (options.channel === 'private' ? 'private' : 'all'); // INTIMATE_DIGEST
   const now = Number.isFinite(Number(options.now)) ? Number(options.now) : Date.now();
   const cfg = normalizeMemoryCardConfig(options.config ?? {});
   const maxChars = full ? 0 : clampInt(options.maxChars, 0, 0, 20000);
-  const sections = sectionize(card, { platform, full, now, config: cfg });
+  // QUESTION_NOISE：提示词卡里不渲染主人的提问/寒暄（完整卡 full 仍保留，方便审计）。
+  const renderCard = (!full && card && Array.isArray(card.records))
+    ? { ...card, records: card.records.filter((r) => !(isOwnerRecord(r) && looksLikeOwnerQuestion(r.text))) }
+    : card;
+  const sections = sectionize(renderCard, { platform, full, now, config: cfg });
   const limits = full
-    ? { firstMet: 9999, anchors: 9999, initial: 9999, owner: 9999, recent: 9999, bili: 9999, qq: 9999, pet: 9999, fuzzy: 9999 }
+    ? { firstMet: 9999, anchors: 9999, initial: 9999, owner: 9999, recent: 9999, bili: 9999, qq: 9999, pet: 9999, fuzzy: 9999, intimate: 9999 } // INTIMATE_DIGEST
     : (platform === 'bili'
-      ? { firstMet: 0, anchors: 4, initial: 0, owner: 0, recent: 6, bili: 8, qq: 0, pet: 0, fuzzy: 3 }
-      : { firstMet: 1, anchors: 5, initial: 6, owner: 8, recent: 8, bili: 4, qq: 8, pet: 4, fuzzy: 4 });
+      ? { firstMet: 0, anchors: 4, initial: 0, owner: 0, recent: 6, bili: 8, qq: 0, pet: 0, fuzzy: 3, intimate: 0 } // INTIMATE_DIGEST
+      : { firstMet: 1, anchors: 5, initial: 6, owner: 8, recent: 8, bili: 4, qq: 8, pet: 4, fuzzy: 4, intimate: 1 }); // INTIMATE_DIGEST
   const calls = [
     { key: 'firstMet', title: '## 初次相遇（和主人）', priority: 120, lines: sections.firstMet.slice(0, limits.firstMet).map((record) => recordLine(record, { platform, full })) },
     { key: 'anchors', title: '## 永远不会忘的', priority: 100, lines: sections.anchors.slice(0, limits.anchors).map((record) => recordLine(record, { platform, full })) },
     { key: 'initial', title: '## 最初的日子（和主人）', priority: 45, lines: sections.initial.slice(0, limits.initial).map((record) => recordLine(record, { platform, full })) },
     { key: 'owner', title: '## 和他的记忆', priority: 40, lines: sections.owner.slice(0, limits.owner).map((record) => recordLine(record, { platform, full })) },
+    { key: 'intimate', title: '## 和他亲近的时候', priority: 38, lines: (channel === 'group' ? [] : (sections.intimate ?? [])).slice(0, limits.intimate).map((record) => recordLine(record, { platform, full })) }, // INTIMATE_DIGEST
     { key: 'recent', title: '## 最近记得的', priority: 30, lines: sections.recent.slice(0, limits.recent).map((record) => recordLine(record, { platform, full })) },
     { key: 'pet', title: '## 桌宠（私下相处）', priority: 36, lines: (sections.petModule ?? []).slice(0, limits.pet).map((record) => recordLine(record, { platform, full })) },
     { key: 'bili', title: '## B站（冲浪）', priority: 22, lines: sections.biliModule.slice(0, limits.bili).map((record) => recordLine(record, { platform, full })) },
@@ -1906,6 +1952,8 @@ export function renderMemoryCard(card, options = {}) {
   const headerPrompt = [
     '【记忆卡 · 你自己的记忆】',
     '（不是别人给你的设定。最初 / 最近 / 和主人相关的记得清楚，其余会淡忘；真的记不清就说“记不清了”，不要编。）',
+    '（很多事只记得“发生过”：没写具体日期的，就别替自己编是哪天；可以说“之前”“有一次”。）',
+    '（想起旧事就直接用自己的话说，别给原句加引号，也别一条条复述。）',
   ].join('\n');
   const footerFull = '\n\n---\n\n（这张卡由 SurfCore 自动维护：每天模糊一点不重要的事，重要的事和最早的事不会丢。）';
   const footerPrompt = platform === 'bili'
@@ -2104,9 +2152,63 @@ export function maintainMemoryCard({
 }
 
 /** 手动加一条记忆（控制台用）。 */
+
+// MEM_CONFLICT（2026-11-21）：新旧事实对冲时把旧的标 supersededBy（不物理删）。
+// 例：旧「喉咙有点感冒的迹象」+ 新「感冒已经好了」→ 旧记录失效，避免她一会说没好一会说好了。
+const _CONFLICT_POS = /(已经|都|早就)?(好了|好啦|没事了|不用了|戒了|结束了|完成了|交了|做完了|到了|回来了|好了的)/;
+const _CONFLICT_NEG = /(还没|没好|有点|正在|打算|想要|要去|明天|担心|怕|又开始|还是|一直在)/;
+const _CONFLICT_TOPICS = ['感冒','发烧','咳嗽','生病','病','医院','吃药','嗓子','头疼','肚子疼','上课','选修','实验','作业','考试','考研','期末','重修','熬夜','睡觉','早起','吃饭','饿','伞','快递','报告','论文'];
+const _CONFLICT_STOP = new Set(['今天','昨天','明天','现在','我们','他们','这个','那个','什么','怎么','可以','应该','因为','所以','但是','然后','就是','一下','一个','有点','还没']);
+
+function _conflictKeywords(text) {
+  const s = String(text || '');
+  const out = new Set();
+  const runs = s.match(/[\u4e00-\u9fff]{2,}/g) || [];
+  for (const run of runs) {
+    for (let i = 0; i + 2 <= run.length; i += 1) {
+      const w = run.slice(i, i + 2);
+      if (_CONFLICT_STOP.has(w)) continue;
+      out.add(w);
+    }
+  }
+  return out;
+}
+
+export function supersedeConflicting(card, record, now = Date.now()) {
+  try {
+    const nt = String(record?.text || '');
+    if (!nt) return 0;
+    const npos = _CONFLICT_POS.test(nt);
+    const nneg = _CONFLICT_NEG.test(nt);
+    if (!npos && !nneg) return 0;
+    const nkeys = _conflictKeywords(nt);
+    if (!nkeys.size) return 0;
+    let n = 0;
+    for (const old of card.records || []) {
+      if (!old || old.id === record.id || old.supersededBy || old.pinned) continue;
+      const ot = String(old.text || '');
+      if (!ot) continue;
+      // 只对「事实型」记录做冲突覆盖：聊天原话、表情、旁白不参与，避免误杀
+      // 只认「状态类话题」：同话题 + 极性相反 才算冲突（避免误杀闲聊）
+      const _topic = _CONFLICT_TOPICS.find((w) => nt.includes(w) && ot.includes(w));
+      if (!_topic) continue;
+      const opos = _CONFLICT_POS.test(ot);
+      const oneg = _CONFLICT_NEG.test(ot);
+      const opposite = (npos && oneg) || (nneg && opos);
+      if (!opposite) continue;
+
+      old.supersededBy = record.id;
+      old.supersededAt = iso(now);
+      old.supersededReason = 'conflict';
+      n += 1;
+    }
+    return n;
+  } catch { return 0; }
+}
+
 export function addManualMemory(card, { text, title = '', detail = '', why = '', key = '', importance, scope = 'qq', tags = [] }, config = {}, now = Date.now()) {
   const cfg = normalizeMemoryCardConfig(config);
-  return addMemoryRecord(card, {
+  const _rec = addMemoryRecord(card, {
     source: 'manual',
     sourceId: `manual:${hash(`${now}|${text}`, 12)}`,
     text,
@@ -2124,10 +2226,15 @@ export function addManualMemory(card, { text, title = '', detail = '', why = '',
     createdAt: now,
     lastSeenAt: now,
   }, cfg, now);
+  try { const _n = supersedeConflicting(card, _rec, now); if (_n) console.log('[记忆] 冲突覆盖 ' + _n + ' 条：' + String(text).slice(0, 24)); } catch {}
+  return _rec;
 }
 
 /** 桥接进程调用：把一条 QQ 事件追加到 inbox（只追加，不做重活）。 */
 export function appendMemoryInboxEvent(paths, event = {}, { maxBytes = 1024 * 1024 } = {}) {
+  // PROBE_MODE：试验舱会话不进 inbox，只落 probe-log
+  try { if (event && isProbeKey(event.conversationKey)) { probeLog({ src: 'inbox', ...event }); return; } } catch {}
+
   try {
     const text = redactForMemory(event.text, { scope: 'qq', maxChars: 500 });
     if (!text || text.startsWith('/')) return false;

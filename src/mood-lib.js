@@ -154,10 +154,12 @@ export function decayMood(mood, now = Date.now()) {
   mood.lastDecayAt = now;
   const hours = Math.max(0, (now - last) / 3600000);
   if (!hours) return mood;
-  const rate = Math.min(1, 0.02 * hours);
+  // MOOD_DECAY2（2026-11-19）：双向回归（原来只从高处往下落，calm/focused 掉到 0 就再也回不来），
+  // 半衰期 1.5h（原来 2%/小时 ≈ 35 小时才走一半，活跃时被规则轻松顶满并卡住）
+  const rate = 1 - Math.pow(0.5, hours / 1.5);
   for (const m of MOODS) {
     const v = Number(mood.values[m.id]);
-    if (!Number.isFinite(v) || v <= m.base) continue;
+    if (!Number.isFinite(v)) { mood.values[m.id] = m.base; continue; }
     mood.values[m.id] = clamp(v + (m.base - v) * rate);
   }
   return mood;
@@ -176,7 +178,14 @@ export function proactiveFactor(mood, cfg = {}) {
 
 function add(val, id, delta) {
   if (!(id in val)) return;
-  val[id] = clamp(val[id] + delta);
+  // MOOD_DIMINISH（2026-11-19）：>80 之后增量打 3 折，>92 打 1.5 折，别让高频词把某一项顶死
+  let d = delta;
+  if (d > 0) {
+    const v = Number(val[id]) || 0;
+    if (v > 92) d *= 0.15;
+    else if (v > 80) d *= 0.3;
+  }
+  val[id] = clamp(val[id] + d);
 }
 
 function pickSlow(st) {

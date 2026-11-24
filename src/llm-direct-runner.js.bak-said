@@ -1,0 +1,405 @@
+// src/llm-direct-runner.js —— LLM_DIRECT_PATCH（P3）
+//
+// 把 bridge 已经拼好的「唤醒提示词」交给 DeepSeek + MCP 工具，跑完一轮聊天。
+//
+// 设计约束（P3 任务书）：
+//   · 人格/记忆/场景/工具说明全部来自 bridge 的 buildWakePromptV2，这里绝不另拼一套；
+//   · 只注册只读 + 发送类工具；写工具（改资料/删说说/加好友/Qzone 发布/收藏表情）不注册；
+//   · 会话令牌由调用方注入到工具参数（模型自己填容易漏，也容易把令牌写进正文）；
+//   · 任何失败都返回 { ok: false }，由 bridge 回退 DSH —— 绝不静默。
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openMcpStdio } from './mcp-stdio.js';
+import { runTurn } from './direct-agent.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const STATE_DIR = path.join(ROOT, 'state');
+const LOG_FILE = path.join(STATE_DIR, 'llm-direct.jsonl');
+
+export const DIRECT_MAX_STEPS = 7;
+export const DIRECT_TURN_TIMEOUT_MS = 60_000;
+export const DIRECT_MAX_TOKENS = 1500;
+/** 直连路径不暴露 snowluma__ 前缀：提示词里写的是 qq_get_unread_messages 这类名字。 */
+export const DIRECT_TOOL_PREFIX = '';
+
+// 只读：查状态、看消息、翻记忆。全部无副作用。
+const READ_TOOLS = [
+  'qq_get_prompt',
+  'qq_get_context_snapshot',
+  'qq_get_unread_messages',
+  'qq_get_recent_messages',
+  'qq_get_my_recent_messages',
+  'qq_get_message_detail',
+  'qq_get_message_images',
+  'qq_get_active_members',
+  'qq_get_group_members',
+  'qq_social_state',
+  'qq_memory_query',
+  'qq_pin_memory',
+  'qq_recall_memory',
+  'qq_list_stickers',
+  'qq_view_sticker',
+  'qq_get_sticker_image',
+  'qq_collect_sticker',
+  'qq_get_forward_msg',
+];
+// 会话状态类：不改任何聊天内容，但**必须**能划走已读 —— 否则未读永不清空，
+// 同一批消息会被反复唤醒，真实用户会收到重复回复。收尾（close）同理，避免无休止接话。
+const SESSION_STATE_TOOLS = ['qq_mark_read', 'qq_close_conversation'];
+// 发送类：全部经桥接 /api/socialV2/send-* 走原有闸门（白名单 + 冷却 + 计量）。
+const SEND_TOOLS = [
+  'qq_send_message',
+  'qq_reply',
+  'qq_send_private_message',
+  'qq_send_group_message',
+  'qq_send_burst',
+  'qq_send_poke',
+  'qq_send_sticker',
+];
+
+export const DIRECT_SEND_TOOLS = new Set(SEND_TOOLS);
+export const DIRECT_ALLOWED_TOOLS = new Set([...READ_TOOLS, ...SESSION_STATE_TOOLS, ...SEND_TOOLS]);
+
+// system 只讲机制，不重复人格：人格/记忆/场景都在 buildWakePromptV2 的 user 文本里。
+const SYSTEM_PROMPT = [
+  '你在 QQ 上扮演下一条 user 消息里写明的那个角色。那条 user 消息是你的完整唤醒上下文：',
+  '人格、记忆、当前会话的消息、工具说明和会话令牌都在里面，按它行动。',
+  '',
+  '硬性规则：',
+  '1) 要说话就必须调用发送工具（qq_send_message 等），key 和 token 会自动填好，不要自己编；纯文本输出不等于消息已发出。',
+  '2) 只使用给你的工具；工具报错就如实处理，不要假装成功，也不要编造工具返回的内容。',
+  '3) 不要输出「已发送」之类的汇报文字。',
+  '4) 一轮最多说两条，通常一条就够；两条必须是接下去的话（补充/反问/动作），不是换个说法重说一遍。',
+  '5) 不许把同意思用不同措辞再说一次；被拒「这句话刚说过」就换新的内容，没有新内容就直接收尾。',
+  '6) 说完话就结束这一轮，不用自己调 qq_mark_read / qq_close_conversation：这一轮结束时系统会自动划已读并收尾，再自己调只会多花两步。',
+  '6.1) 唯一例外：你明确想让它「保持会话、等对方下一条」时才手动调 qq_close_conversation；默认不要。',
+  '7) 省步数（重要）：能并的必须并在同一步——先并行调 qq_get_context_snapshot + qq_get_unread_messages，看清楚了这一轮就只再调一次发送工具，然后结束；不要「查一点→想一下→再查一点」。',
+  '8) 不要调 qq_wait_for_messages（这里没有这个工具）；没有新消息就直接收尾。',
+  '9) 表情包：直接 qq_send_sticker 用提示里【表情匹配】推荐的那张（有 stickerId 就直接发），不要先 qq_view_sticker 再看一遍；一轮最多一张，表情不能代替文字回应。',
+].join('\n');
+
+// ── STABLE_PREFIX（缓存命中优化）──────────────────────────────────────────────
+// DeepSeek 只对「请求前缀完全一致」的部分给缓存价。桥接拼出来的提示词里，
+// 时间/唤醒原因/未读消息/心情这些每轮都变，如果它们出现在前面，后面再长也全按
+// 未命中价算。这里把易变段落整体挪到末尾，稳定部分（人格、规则、令牌）留前面。
+const VOLATILE_SECTIONS = [
+  '此刻状态', '合并唤醒', '当前唤醒', '最近聊过的长谈', '你被叫醒了', '引导唤醒',
+  '唤醒', '回复检查', '对话收尾判断', '主动机会', '上线补历史', '启动补唤醒',
+  '提醒', '钱包提醒', 'Token 防爆破', '这条消息的图', '最近记得的', '最近的事',
+  '记忆卡', '他最近在说', '群里刚在说',
+];
+
+/** 把提示词按【标题】切块，易变块挪到末尾。认不出结构就原样返回。 */
+export function reorderForCache(text) {
+  const src = String(text || '');
+  const first = src.indexOf('【');
+  if (first < 0) return src;
+  const head = src.slice(0, first);
+  const parts = [];
+  let cursor = first;
+  while (cursor < src.length) {
+    const next = src.indexOf('【', cursor + 1);
+    const end = next < 0 ? src.length : next;
+    parts.push(src.slice(cursor, end));
+    cursor = end;
+    if (next < 0) break;
+  }
+  if (parts.length < 3) return src;
+  const stable = [];
+  const volatile = [];
+  for (const part of parts) {
+    const title = (part.match(/^【([^】]{1,40})】/) || [])[1] || '';
+    const isVolatile = VOLATILE_SECTIONS.some((key) => title.includes(key));
+    (isVolatile ? volatile : stable).push(part);
+  }
+  return head + stable.join('') + volatile.join('');
+}
+
+let clientPromise = null;
+
+async function getClient() {
+  if (clientPromise) {
+    let cached = null;
+    try { cached = await clientPromise; } catch { cached = null; }
+    if (cached && typeof cached.isAlive === 'function' && cached.isAlive()) return cached;
+    clientPromise = null;
+    if (cached) { try { await cached.close({ graceMs: 200 }); } catch { /* ignore */ } }
+  }
+  clientPromise = openMcpStdio({
+    script: path.join(ROOT, 'src', 'mcp-snowluma-safe.js'),
+    cwd: ROOT,
+  }).catch((error) => {
+    clientPromise = null;
+    throw error;
+  });
+  return clientPromise;
+}
+
+/** 进程退出/测试用：把常驻 MCP 子进程关掉。 */
+export async function closeDirectClient() {
+  const pending = clientPromise;
+  clientPromise = null;
+  if (!pending) return;
+  try {
+    const client = await pending;
+    await client.close();
+  } catch { /* ignore */ }
+}
+
+/** 每轮一行 JSON 到 state/llm-direct.jsonl。只写会话 key，绝不写令牌/提示词正文。 */
+export function appendDirectLog(record) {
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    fs.appendFileSync(LOG_FILE, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+  } catch { /* 观测失败不影响主流程 */ }
+}
+
+const USAGE_FILE = path.join(STATE_DIR, 'token-usage.jsonl');
+
+/** 直连不经过 DSH，花费面板看不见 → 这里补记一笔，字段与 token-usage.jsonl 对齐。 */
+export function appendUsage(record) {
+  try {
+    const hit = Number(record.cacheHitTokens || 0);
+    const miss = Number(record.cacheMissTokens || 0) || Math.max(0, Number(record.promptTokens || 0) - hit);
+    const row = {
+      k: 'turn',
+      t: Date.now(),
+      sid: `direct:${record.key}`,
+      key: record.key,
+      seq: 0,
+      turn: 0,
+      step: Number(record.steps || 0),
+      retry: 0,
+      model: record.model || 'deepseek-chat',
+      provider: 'deepseek-direct',
+      b: {
+        cacheMiss: miss,
+        cacheHit: hit,
+        cacheWrite: 0,
+        output: Number(record.completionTokens || 0),
+        reasoning: 0,
+      },
+    };
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    fs.appendFileSync(USAGE_FILE, `${JSON.stringify(row)}\n`, { mode: 0o600 });
+  } catch { /* 记账失败不影响聊天 */ }
+}
+
+export function directScopesOf(llmCfg) {
+  const raw = llmCfg && Array.isArray(llmCfg.directScopes) ? llmCfg.directScopes : [];
+  return raw.map((item) => String(item ?? '').trim()).filter(Boolean);
+}
+
+/** mode=direct 且 key 命中 directScopes 才走直连；其余一律原逻辑。 */
+export function isDirectScope(llmCfg, key) {
+  const mode = String(llmCfg?.mode ?? 'dsh').trim().toLowerCase();
+  if (mode !== 'direct') return false;
+  const wanted = String(key ?? '');
+  if (!wanted) return false;
+  return directScopesOf(llmCfg).includes(wanted);
+}
+
+/**
+ * 跑一轮直连。
+ * @returns {Promise<{ok: true, text: string, steps: number, usage: object, toolCalls: string[], sent: boolean, ms: number, toolsExposed: number}
+ *   | {ok: false, sent: boolean, error: string, ms: number, steps?: number, toolCalls?: string[]}>}
+ */
+export async function runDirectTurn({
+  key = '',
+  token = '',
+  promptText = '',
+  reason = '',
+  allowSend = true,
+  dryRun = false,
+  maxSteps = DIRECT_MAX_STEPS,
+  timeoutMs = DIRECT_TURN_TIMEOUT_MS,
+  model = 'deepseek-chat',
+  temperature = 0.7,
+  maxTokens = DIRECT_MAX_TOKENS,
+} = {}) {
+  const startedAt = Date.now();
+  const trace = { sent: false, spoke: false, steps: 0, toolCalls: [], intercepted: 0, sendAttempted: 0, said: [] };
+  const record = {
+    at: new Date().toISOString(),
+    key: String(key),
+    reason: String(reason),
+    allowSend: allowSend !== false || dryRun === true,
+    dryRun: dryRun === true,
+    ms: 0,
+    steps: 0,
+    promptTokens: 0,
+    completionTokens: 0,
+    toolCalls: [],
+    sent: false,
+    fallback: false,
+  };
+
+  try {
+    if (!String(promptText || '').trim()) throw new Error('提示词为空');
+    // STABLE_PREFIX：稳定段放前面才能吃到缓存价。
+    promptText = reorderForCache(promptText);
+    if (!String(token || '').trim()) throw new Error('会话令牌为空（agentToken 缺失）');
+
+    const client = await getClient();
+    const all = await client.listTools();
+    // 干跑（dryRun）也注册发送工具，但执行时被拦下 —— 才能看到「她真的会怎么说话」；
+    // 纯只读（send=false）则连发送工具都不注册。
+    const exposeSend = allowSend !== false || dryRun === true;
+    const allowed = all.filter((tool) => DIRECT_ALLOWED_TOOLS.has(tool.name)
+      && (exposeSend || !DIRECT_SEND_TOOLS.has(tool.name)));
+    if (!allowed.length) throw new Error('可用工具为 0（MCP profile / socialV2.tools 开关把白名单全关了）');
+    if (exposeSend && !allowed.some((tool) => DIRECT_SEND_TOOLS.has(tool.name))) {
+      throw new Error('发送类工具不可用（socialV2.tools.sendMessage 被关？）');
+    }
+    const schemas = new Map(allowed.map((tool) => [tool.name, tool.inputSchema?.properties || {}]));
+    const callTool = async (mcpName, args) => {
+      const input = { ...(args && typeof args === 'object' ? args : {}) };
+      const props = schemas.get(mcpName) || {};
+      // 令牌/会话 key 以服务端为准：覆盖模型自己填的值，避免拿错会话或漏填。
+      if (props.token) input.token = token;
+      if (props.key && DIRECT_SEND_TOOLS.has(mcpName)) input.key = String(key);
+      if (dryRun === true && DIRECT_SEND_TOOLS.has(mcpName)) {
+        // 干跑：不碰 MCP、不碰 QQ，只回一个「已发送」让模型继续往下走。
+        trace.intercepted = Number(trace.intercepted || 0) + 1;
+        trace.spoke = true;
+        return {
+          text: JSON.stringify({ ok: true, dryRun: true, note: '干跑：消息未真正发送', messagesSent: 0 }),
+          isError: false,
+        };
+      }
+      // FLOOD_GUARD：一轮最多 2 条，且不许换个说法重说（否则真人看到的就是刷屏+复读）。
+      if (DIRECT_SEND_TOOLS.has(mcpName) && mcpName !== 'qq_send_poke') {
+        const rawText = String(input.text ?? input.message ?? input.content ?? '');
+        const norm = rawText.replace(/[\s\p{P}\p{S}]/gu, '');
+        if (Number(trace.said.length) >= 2) {
+          return { text: JSON.stringify({ ok: false, error: '本轮已经说过 2 条了，别再发；要接着表达就并入已发内容，没有新话就收尾。' }), isError: true };
+        }
+        const dup = trace.said.find((prev) => norm && (norm === prev || norm.includes(prev) || prev.includes(norm)));
+        if (dup) {
+          return { text: JSON.stringify({ ok: false, error: '这句话和你本轮刚说过的高度重复，别复读；换新的内容或直接收尾。' }), isError: true };
+        }
+        if (norm) trace.said.push(norm);
+      }
+      const result = await client.callTool(mcpName, input);
+      if (DIRECT_SEND_TOOLS.has(mcpName)) {
+        if (dryRun !== true) trace.sendAttempted = Number(trace.sendAttempted || 0) + 1;
+        if (!(result && result.isError === true)) {
+          trace.sent = true;
+          trace.spoke = true;
+        }
+      }
+      return result;
+    };
+
+    const controller = new AbortController();
+    let raceTimer = null;
+    const timeoutError = () => new Error(`直连整轮超时（${timeoutMs}ms）`);
+    const timeoutPromise = new Promise((_, reject) => {
+      raceTimer = setTimeout(() => reject(timeoutError()), timeoutMs);
+      raceTimer.unref?.();
+    });
+
+    let result;
+    try {
+      result = await Promise.race([
+        runTurn({
+          system: SYSTEM_PROMPT,
+          user: promptText,
+          tools: allowed,
+          callTool,
+          maxSteps,
+          model,
+          temperature,
+          maxTokens,
+          signal: controller.signal,
+          prefix: DIRECT_TOOL_PREFIX,
+          onStep: (step) => {
+            trace.steps = Number(step?.step) || trace.steps;
+            const names = Array.isArray(step?.toolCalls)
+              ? step.toolCalls.map((call) => String(call?.function?.name ?? '')).filter(Boolean)
+              : [];
+            if (names.length) trace.toolCalls = [...trace.toolCalls, ...names];
+          },
+        }),
+        timeoutPromise,
+      ]);
+    } finally {
+      clearTimeout(raceTimer);
+      try { controller.abort(); } catch { /* ignore */ }
+    }
+
+    // 收尾自动划已读（模型经常忘）→ 同一批未读不会再触发一轮重复回复。
+    // STEP_SLIM_PATCH：发过消息就自动划已读 + 收尾，模型不必再花两步做这件事。
+    if (dryRun !== true && trace.sent) {
+      try { await client.callTool('qq_mark_read', { key: String(key), token }); } catch { /* 尽力而为 */ }
+      try { await client.callTool('qq_close_conversation', { key: String(key), token }); } catch { /* 尽力而为 */ }
+    }
+    const toolNames = (result.toolLog || []).map((item) => item.name).filter(Boolean);
+    record.ms = Date.now() - startedAt;
+    record.steps = Number(result.steps) || trace.steps;
+    record.promptTokens = Number(result.usage?.prompt_tokens ?? result.usage?.promptTokens) || 0;
+    record.completionTokens = Number(result.usage?.completion_tokens ?? result.usage?.completionTokens) || 0;
+    record.cacheHitTokens = Number(result.usage?.prompt_cache_hit_tokens ?? 0) || 0;
+    record.cacheMissTokens = Number(result.usage?.prompt_cache_miss_tokens ?? 0) || 0;
+    record.toolCalls = toolNames.length ? toolNames : trace.toolCalls;
+    record.sent = trace.sent;
+    record.dryRunSent = Number(trace.intercepted || 0);
+    // 调了发送工具却一条都没发出去（闸门拒绝/报错）→ 当成失败回退 DSH，
+    // 绝不绕过闸门自己把文本直接发出去。
+    if (dryRun !== true && Number(trace.sendAttempted || 0) > 0 && trace.sent !== true) {
+      record.fallback = true;
+      record.error = '发送工具报错，未发出任何消息';
+      appendDirectLog(record);
+      return { ok: false, sent: false, error: record.error, ms: record.ms, steps: record.steps, toolCalls: record.toolCalls };
+    }
+    // 步数用尽且一句话都没说出口 → 当成失败，交给调用方回退 DSH（否则会把
+    // 模型的「我还没想好」式收尾当成正文发出去）。干跑不看这条。
+    // 她主动收尾（close）且没话说时属于正常静默，不算失败，避免白跑一次 DSH。
+    const closedQuietly = Array.isArray(record.toolCalls) && record.toolCalls.includes('qq_close_conversation');
+    if (dryRun !== true && trace.spoke !== true && record.steps >= maxSteps && !closedQuietly) {
+      record.fallback = true;
+      record.error = `maxSteps(${maxSteps}) 用尽且未发出消息`;
+      appendDirectLog(record);
+      return {
+        ok: false,
+        sent: false,
+        error: record.error,
+        ms: record.ms,
+        steps: record.steps,
+        toolCalls: record.toolCalls,
+      };
+    }
+    appendDirectLog(record);
+    appendUsage(record);
+    return {
+      ok: true,
+      text: String(result.text ?? ''),
+      steps: record.steps,
+      usage: result.usage || {},
+      toolCalls: record.toolCalls,
+      sent: trace.sent,
+      spoke: trace.spoke,
+      dryRun: dryRun === true,
+      dryRunSent: Number(trace.intercepted || 0),
+      ms: record.ms,
+      toolsExposed: allowed.length,
+    };
+  } catch (error) {
+    record.ms = Date.now() - startedAt;
+    record.steps = trace.steps;
+    record.toolCalls = trace.toolCalls;
+    record.sent = trace.sent;
+    record.fallback = true;
+    record.error = String(error?.message ?? error).slice(0, 400);
+    appendDirectLog(record);
+    return {
+      ok: false,
+      sent: trace.sent,
+      error: record.error,
+      ms: record.ms,
+      steps: record.steps,
+      toolCalls: record.toolCalls,
+    };
+  }
+}

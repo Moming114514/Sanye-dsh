@@ -12,7 +12,6 @@ export default function createQzoneWatch({ getSelfUserId = () => '', getCfg, log
 const UA_QZONE = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
 function qzoneWatchCfg() {
   const q = getCfg().socialV2?.qzone ?? {};
-  let qzoneCookieWarned = false; // CHANNEL_CAPS_PATCH
   return {
     on: q.watchOwner !== false,
     checkMinMs: Number(q.watchCheckMinMs ?? 15 * 60 * 1000),
@@ -40,6 +39,9 @@ async function qzoneWebAuth() {
   for (let i = 0; i < pSkey.length; i += 1) h += (h << 5) + pSkey.charCodeAt(i);
   return { cookie, gtk: h & 0x7fffffff };
 }
+let qzoneCookieWarned = false; // CHANNEL_CAPS_PATCH
+// 2026-11-23：这行原来写在 qzoneWatchCfg() 里，qzoneWatchTick() 取不到它，
+// 每次 tick 都抛 ReferenceError: qzoneCookieWarned is not defined（一晚 286 次）。
 let qzoneWatchBusy = false;
 async function qzoneWatchTick() {
   // CHANNEL_CAPS_PATCH：通道不提供 get_cookies 时，自动看说说直接停用，不刷报错

@@ -1,7 +1,7 @@
 {
  "schema": "routes/v1",
- "at": "2026-11-10T15:07:05.723Z",
- "count": 177,
+ "at": "2026-11-23T10:22:36.284Z",
+ "count": 185,
  "paths": {
   "/api/authorize/read": [
    "GET",
@@ -61,8 +61,23 @@
   "/api/images/": [
    "GET"
   ],
+  "/api/images/draw": [
+   "POST"
+  ],
+  "/api/images/draw-local": [
+   "POST"
+  ],
   "/api/images/message": [
    "GET"
+  ],
+  "/api/llm/direct": [
+   "POST"
+  ],
+  "/api/llm/direct-wake": [
+   "POST"
+  ],
+  "/api/llm/wake-real": [
+   "POST"
   ],
   "/api/memory-card/notify": [
    "POST"
@@ -238,6 +253,13 @@
   ],
   "/api/socialV2/economy": [
    "GET"
+  ],
+  "/api/socialV2/entities": [
+   "POST"
+  ],
+  "/api/socialV2/entity-note": [
+   "GET",
+   "POST"
   ],
   "/api/socialV2/feedback": [
    "GET",
@@ -420,6 +442,10 @@
   ],
   "/api/socialV2/tech-notes": [
    "GET"
+  ],
+  "/api/socialV2/token-guard": [
+   "GET",
+   "POST"
   ],
   "/api/socialV2/tool-log": [
    "GET"

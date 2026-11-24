@@ -4,6 +4,7 @@
 //   - ffmpeg/ffprobe -> execFile / execFileSync
 //   - cache dir = <stateDir>/media-cache (same layout and file names)
 import fs from 'node:fs';
+import { qqFaceName } from './text.js';
 import path from 'node:path';
 
 // ANIM6：动图按时间均匀取 6 帧（避开首尾空帧），拼 3 列 × 2 行。
@@ -527,7 +528,7 @@ async function fetchOneBotImage(media) {
 async function fetchFaceMedia(media) {
   const faceId = Number(media.faceId);
   // 系统小表情（face 段）：只有数字 id 才有对应实体；拿不到时至少保留 summary 文案。
-  const fallbackText = media.summary ? `[表情:${media.summary}]` : `[表情#${media.faceId}]`;
+  const fallbackText = qqFaceName(media) ? `[表情:${qqFaceName(media)}]` : `[表情#${media.faceId}]`;
   if (!Number.isInteger(faceId)) return { text: fallbackText };
   try {
     const face = await getBot().fetchFaceEntity(faceId);

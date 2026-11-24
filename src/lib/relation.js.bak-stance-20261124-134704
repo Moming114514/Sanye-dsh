@@ -1,0 +1,303 @@
+// RELATION v2（2026-11-23）
+// 算法来源：EmotionAI-Pro/relationship_manager.py 的 DynamicWeightManager（MIT）
+//   STAGE_CONFIGS        ← 原文件 11-56 行
+//   calculate_stage      ← 59-73
+//   _calculate_raw_composite ← 76-83
+//   _get_stage_by_score（滞后 5 点） ← 86-111
+//   _check_transition_status / _calculate_needed_intimacy / _calculate_transition_progress ← 114-177
+//   get_stage_weights（过渡期 boost 归一化） ← 180-199
+//   calculate_composite_score ← 202-208
+//   get_stage_info（含负好感三档） ← 211-277
+//   apply_transition_benefits ← 280-297
+// 只做翻译与本地化（snake_case→camelCase、字典→对象），未改阈值、未改公式。
+// 我们另加的只有两件：状态持久化（state/relation.json）与「注入给模型的一句话」。
+import fs from 'node:fs';
+import path from 'node:path';
+
+const STAGE_CONFIGS = {
+  INITIAL: {
+    name: '初识期',
+    description: '好感驱动，建立吸引',
+    favorWeight: 0.7,
+    intimacyWeight: 0.3,
+    favorRange: [0, 40],
+    intimacyRange: [0, 30],
+    compositeThreshold: 25,
+    transitionBuffer: 3,
+    intimacyBoostFactor: 4.0,
+  },
+  DEEPENING: {
+    name: '深化期',
+    description: '互动平衡，共同成长',
+    favorWeight: 0.5,
+    intimacyWeight: 0.5,
+    favorRange: [40, 70],
+    intimacyRange: [30, 60],
+    compositeThreshold: 55,
+    transitionBuffer: 5,
+    intimacyBoostFactor: 3.6,
+  },
+  COMMITMENT: {
+    name: '承诺期',
+    description: '亲密主导，根基稳固',
+    favorWeight: 0.3,
+    intimacyWeight: 0.7,
+    favorRange: [70, 90],
+    intimacyRange: [60, 85],
+    compositeThreshold: 80,
+    transitionBuffer: 7,
+    intimacyBoostFactor: 3.0,
+  },
+  SYMBIOSIS: {
+    name: '共生期',
+    description: '完全融合，不分彼此',
+    favorWeight: 0.5,
+    intimacyWeight: 0.5,
+    favorRange: [90, 100],
+    intimacyRange: [85, 100],
+    compositeThreshold: 95,
+    transitionBuffer: 10,
+    intimacyBoostFactor: 1.0,
+  },
+};
+
+const STAGE_VALUES = { INITIAL: 0, DEEPENING: 1, COMMITMENT: 2, SYMBIOSIS: 3 };
+
+function stateDir() {
+  return process.env.DSH_STATE_DIR || path.join(process.env.HOME || process.env.USERPROFILE || '.', '.dsh', 'surfcore', 'state');
+}
+
+export function relationPath() {
+  return path.join(stateDir(), 'relation.json');
+}
+
+const DEFAULT = { favor: 88, intimacy: 78, previousStage: 'COMMITMENT', previousComposite: 81, events: [], lastTouch: 0 };
+
+export function readRelation() {
+  try {
+    const j = JSON.parse(fs.readFileSync(relationPath(), 'utf8'));
+    return {
+      ...DEFAULT,
+      ...j,
+      events: Array.isArray(j.events) ? j.events : [],
+      favor: Number(j.favor ?? DEFAULT.favor),
+      intimacy: Number(j.intimacy ?? DEFAULT.intimacy),
+    };
+  } catch {
+    return { ...DEFAULT };
+  }
+}
+
+function writeRelation(state) {
+  try {
+    fs.mkdirSync(path.dirname(relationPath()), { recursive: true });
+    fs.writeFileSync(relationPath(), JSON.stringify(state, null, 2), 'utf8');
+  } catch {}
+}
+
+// ← _calculate_raw_composite（76-83）
+function rawComposite(state) {
+  const preStage = getStageByScore(state.favor * 0.6 + state.intimacy * 0.4, state);
+  const cfg = STAGE_CONFIGS[preStage];
+  return state.favor * cfg.favorWeight + state.intimacy * cfg.intimacyWeight;
+}
+
+// ← _get_stage_by_score（86-111）滞后 5 点
+function getStageByScore(composite, state) {
+  const prevStage = state.previousStage || 'INITIAL';
+  let rawTarget;
+  if (composite >= STAGE_CONFIGS.SYMBIOSIS.compositeThreshold) rawTarget = 'SYMBIOSIS';
+  else if (composite >= STAGE_CONFIGS.COMMITMENT.compositeThreshold) rawTarget = 'COMMITMENT';
+  else if (composite >= STAGE_CONFIGS.DEEPENING.compositeThreshold) rawTarget = 'DEEPENING';
+  else rawTarget = 'INITIAL';
+
+  const up = STAGE_CONFIGS[rawTarget].compositeThreshold;
+  const down = up - 5;
+  const use = STAGE_VALUES[rawTarget] > (STAGE_VALUES[prevStage] ?? 0) ? up : down;
+  if (composite < use) return prevStage;
+  return rawTarget;
+}
+
+// ← _calculate_needed_intimacy（150-166）
+function neededIntimacy(state, targetCfg, protectedScore) {
+  const iw = targetCfg.intimacyWeight;
+  if (iw === 0) return 0;
+  let need = (protectedScore - state.favor * targetCfg.favorWeight) / iw;
+  need = Math.max(0, Math.min(100, need));
+  need = Math.trunc(need);
+  return Math.max(0, need - state.intimacy);
+}
+
+// ← _calculate_transition_progress（169-177）
+function transitionProgress(state, need) {
+  if (need <= 0) return 100;
+  const target = state.intimacy + need;
+  return Math.min(100, target > 0 ? (state.intimacy / target) * 100 : 0);
+}
+
+// ← _check_transition_status（114-147）
+function transitionInfo(state, prevStage, targetStage, prevComposite, composite) {
+  const info = {
+    isTransitioning: false,
+    fromStage: prevStage,
+    toStage: targetStage,
+    protectedComposite: composite,
+    intimacyBoostActive: false,
+    transitionProgress: 0,
+    neededIntimacyBoost: 0,
+  };
+  if (prevStage !== targetStage) {
+    info.isTransitioning = true;
+    info.protectedComposite = Math.max(composite, prevComposite || 0);
+    const targetCfg = STAGE_CONFIGS[targetStage];
+    const need = neededIntimacy(state, targetCfg, info.protectedComposite);
+    info.neededIntimacyBoost = need;
+    info.intimacyBoostActive = need > 0;
+    info.transitionProgress = transitionProgress(state, need);
+  }
+  return info;
+}
+
+// ← calculate_stage（59-73）
+export function calculateStage(state) {
+  const composite = rawComposite(state);
+  const prevStage = state.previousStage || 'INITIAL';
+  const prevComposite = Number(state.previousComposite || 0);
+  const target = getStageByScore(composite, state);
+  return { target, composite, transition: transitionInfo(state, prevStage, target, prevComposite, composite) };
+}
+
+// ← get_stage_weights（180-199）
+export function stageWeights(state) {
+  if (state.favor < 0) return { favorWeight: 1.0, intimacyWeight: 0.0 };
+  const { target, transition } = calculateStage(state);
+  const cfg = STAGE_CONFIGS[target];
+  if (transition.intimacyBoostActive) {
+    const bf = cfg.intimacyBoostFactor;
+    const total = cfg.favorWeight + cfg.intimacyWeight * bf;
+    return { favorWeight: cfg.favorWeight / total, intimacyWeight: (cfg.intimacyWeight * bf) / total };
+  }
+  return { favorWeight: cfg.favorWeight, intimacyWeight: cfg.intimacyWeight };
+}
+
+// ← calculate_composite_score（202-208）
+export function compositeScore(state) {
+  if (state.favor < 0) return state.favor;
+  return calculateStage(state).transition.protectedComposite;
+}
+
+// ← _get_negative_favor_stage_info（247-277）
+function negativeFavorInfo(state) {
+  const f = state.favor;
+  let stageName;
+  let description;
+  let progress;
+  if (f >= -30) {
+    stageName = '冷淡期';
+    description = '关系冷淡，需要修复';
+    progress = Math.max(0, ((f + 30) / 30) * 100);
+  } else if (f >= -70) {
+    stageName = '反感期';
+    description = '存在反感情绪';
+    progress = Math.max(0, ((f + 70) / 40) * 100);
+  } else {
+    stageName = '敌对期';
+    description = '关系敌对';
+    progress = 0;
+  }
+  return {
+    stage: null,
+    stageName,
+    description,
+    favorWeight: 1.0,
+    intimacyWeight: 0.0,
+    compositeScore: f,
+    nextStageThreshold: 0,
+    progressToNext: progress,
+    isTransitioning: false,
+    transitionProgress: 0,
+    intimacyBoostActive: false,
+    neededIntimacyBoost: 0,
+  };
+}
+
+// ← get_stage_info（211-244）
+export function stageInfo(state) {
+  if (state.favor < 0) return negativeFavorInfo(state);
+  const { target, transition } = calculateStage(state);
+  const cfg = STAGE_CONFIGS[target];
+  const w = stageWeights(state);
+  const score = compositeScore(state);
+  const progress = Math.max(0, Math.min(100, (score / cfg.compositeThreshold) * 100));
+  const info = {
+    stage: target,
+    stageName: cfg.name,
+    description: cfg.description,
+    favorWeight: w.favorWeight,
+    intimacyWeight: w.intimacyWeight,
+    compositeScore: score,
+    nextStageThreshold: cfg.compositeThreshold,
+    progressToNext: progress,
+    isTransitioning: transition.isTransitioning,
+    transitionProgress: transition.transitionProgress,
+    intimacyBoostActive: transition.intimacyBoostActive,
+    neededIntimacyBoost: transition.neededIntimacyBoost,
+  };
+  state.previousStage = target;
+  state.previousComposite = score;
+  return info;
+}
+
+// ← apply_transition_benefits（280-297）：过渡期把亲密增量放大
+function applyTransitionBenefits(state, updates) {
+  const { target, transition } = calculateStage(state);
+  if (transition.intimacyBoostActive) {
+    const bf = STAGE_CONFIGS[target].intimacyBoostFactor;
+    if (updates.intimacy) updates.intimacy = Math.trunc(updates.intimacy * bf);
+  }
+  return updates;
+}
+
+// 我们自己的持久化与调用入口
+export function bumpRelation(favorDelta = 0, intimacyDelta = 0, reason = '') {
+  const now = Date.now();
+  const state = readRelation();
+  const before = { favor: state.favor, intimacy: state.intimacy };
+  const applied = applyTransitionBenefits(state, { favor: favorDelta, intimacy: intimacyDelta });
+  state.favor = Math.max(-100, Math.min(100, state.favor + (applied.favor || 0)));
+  state.intimacy = Math.max(0, Math.min(100, state.intimacy + (applied.intimacy || 0)));
+  state.lastTouch = now;
+  const info = stageInfo(state);
+  state.events.push({ at: now, reason: String(reason || ''), from: before, to: { favor: state.favor, intimacy: state.intimacy }, stage: info.stage });
+  if (state.events.length > 500) state.events = state.events.slice(-500);
+  writeRelation(state);
+  return { ...info, favor: state.favor, intimacy: state.intimacy, events: state.events.slice(-5) };
+}
+
+// 呈现层：把阶段翻成她该有的口吻（这一句是我们写的，不是原库的）
+const TONE_BY_STAGE = {
+  INITIAL: '还没熟，客气、慢半拍，别黏',
+  DEEPENING: '在熟起来，会主动找话、会开玩笑，身体上还不主动',
+  COMMITMENT: '已经是自己人了，会撒娇、会主动靠近，被碰不躲',
+  SYMBIOSIS: '不分彼此，主动要、不设防，只真不舒服才停',
+};
+
+export function relationLine() {
+  const state = readRelation();
+  const info = stageInfo(state);
+  writeRelation(state);
+  if (!info.stage) {
+    return `【我们的关系】${info.stageName}——${info.description}，先把他哄回来再谈亲近`;
+  }
+  const tone = TONE_BY_STAGE[info.stage] || '';
+  const boost = info.intimacyBoostActive ? `（过渡中，还差 ${info.neededIntimacyBoost} 点亲密）` : '';
+  return `【我们的关系】${info.stageName}${boost}——${tone}`;
+}
+
+export function relationStatus() {
+  const state = readRelation();
+  const info = stageInfo(state);
+  return { ...info, favor: state.favor, intimacy: state.intimacy, events: state.events.slice(-10) };
+}
+
+export default { readRelation, bumpRelation, relationLine, relationStatus, stageInfo, calculateStage, stageWeights, compositeScore, STAGE_CONFIGS };

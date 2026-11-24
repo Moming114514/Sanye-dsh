@@ -1,14 +1,17 @@
 {
  "schema": "snap-code/v1",
- "at": "2026-11-15T05:48:16.689Z",
+ "at": "2026-11-18T15:08:10.186Z",
  "tools": {
-  "count": 51,
+  "count": 54,
   "names": [
    "note_tech",
    "qq_close_conversation",
    "qq_collect_sticker",
    "qq_delete_qzone_msg",
    "qq_diary",
+   "qq_draw",
+   "qq_entity_note",
+   "qq_entity_query",
    "qq_get_context_snapshot",
    "qq_get_forward_msg",
    "qq_get_group_history",

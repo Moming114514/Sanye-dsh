@@ -74,7 +74,10 @@ export function relatedMemoryBlock(text, { cfg, paths } = {}) {
   const _qgRaw = [...new Set(relmemGrams(q))]; // MEMALIAS_NEEDHITS：阈值按原词算，别被别名撑大
   const qg = [...new Set(expandGrams(_qgRaw))];
   if (!qg.length) return '';
-  const needHits = Math.min(minHits, _qgRaw.length);
+  // A direct recall question ("do you remember ...") is itself a strong signal:
+  // one distinctive keyword is enough, otherwise short nouns get dropped by minHits=2.
+  const isRecallAsk = /\u8bb0\u5f97|\u8bb0\u4e0d\u8bb0\u5f97|\u8fd8\u8bb0\u5f97|\u60f3\u8d77/.test(String(q || ''));
+  const needHits = isRecallAsk ? 1 : Math.min(minHits, _qgRaw.length);
   const n = Math.max(1, idx.total);
   // INVERTED_INDEX_PATCH：先用倒排拿到候选（只有命中 >= needHits 的记忆才可能进结果），
   // 再对候选算完整分。原来每条记忆都要重新切一遍 gram，2000 条以上会明显拖慢每轮注入。
@@ -102,7 +105,14 @@ export function relatedMemoryBlock(text, { cfg, paths } = {}) {
     scored.push({ r, score });
   }
   if (!scored.length) return '';
-  scored.sort((a, b) => b.score - a.score);
+  // Tie-break only: when keyword scores are equal, newer lastSeenAt first.
+  // Source: Generative Agents retrieval ranks by recency; here it only orders ties, no extra weight.
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    const ta = Date.parse(a.r.lastSeenAt || a.r.createdAt || '') || 0;
+    const tb = Date.parse(b.r.lastSeenAt || b.r.createdAt || '') || 0;
+    return tb - ta;
+  });
 
   // ASSOC_PATCH：先按这句话挑出种子，再顺着种子把自己的「邻居」捞回来——
   // 同一场对话里前后几小时、或者同一个 tag 的记忆，往往才是她真正会想起的那件事。

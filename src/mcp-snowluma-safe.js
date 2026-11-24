@@ -445,6 +445,13 @@ const CORE_MIN_TOOL_NAMES = new Set([
   'qq_get_message_images', 'qq_get_unread_messages',
   'qq_read_group_recent', 'qq_get_context_snapshot', 'qq_style_note',
   'qq_collect_sticker', 'qq_send_poke', 'qq_get_sticker_image',
+  'qq_sticker_note',
+  // DIRECT_CAPS（2026-11-18）：直连要把「聊天以外的她」也接回来，这些工具必须进 core-min 档
+  'qq_qzone_feed', 'qq_send_qzone_msg', 'qq_qzone_comment',
+  'qq_diary', 'qq_impression', 'qq_loop', 'qq_style_note', 'qq_learn_from_owner',
+  'qq_slang_query', 'qq_set_profile', 'qq_list_friend_requests', 'qq_list_voices',
+  'qq_read_group_recent', 'qq_get_group_history', 'qq_status', 'qq_list_groups',
+  'qq_social_state', 'note_tech', 'qq_entity_note', 'qq_entity_query', 'qq_get_self_image', 'qq_draw', // DRAW_ON（2026-11-20 本地引擎已就绪）
   // 其它
   'qq_get_message_detail', 'qq_list_stickers', 'qq_memory_append', 'qq_loop',
   'qq_status', 'qq_list_groups', 'qq_get_forward_msg',
@@ -467,6 +474,15 @@ let toolSeen = 0;
   const registerTool = server.tool.bind(server);
   server.tool = (name, ...rest) => {
     toolSeen += 1;
+    // SCHEMA_ALWAYS：被 profile 隐藏的工具也要登记 schema，
+    // 否则 SDK 侧 -32602 校验失败时 tool-guard 只能回 "invalid arguments"（qq_draw 卡死在这里）
+    try {
+      if (rest.length >= 2) {
+        const shape0 = rest[rest.length - 2];
+        const schema0 = buildToolSchema(shape0);
+        if (schema0 && !toolGuard.schemas.has(name)) toolGuard.schemas.set(name, schema0);
+      }
+    } catch {}
     if (hiddenByProfile(name)) {
       disabledTools.push(`${name}(profile:${EFFECTIVE_PROFILE})`);
       return undefined;
@@ -493,6 +509,92 @@ let toolSeen = 0;
     return registerTool(name, ...rest);
   };
 }
+
+// ── 画图（DRAW_MCP，2026-11-18）：CogView-3-Flash 免费；提示词写场景/动作/光线，别写身体细节
+server.tool(
+  'qq_draw',
+  '画一张图并发给他（免费的 CogView-3-Flash）。提示词写清：谁、在做什么、在哪、光线、风格；不要写身体细节或亲密动作。被内容审核拦下会自动换软说法重试一次。',
+  {
+    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    prompt: z.string().describe('画面描述，中文，40~120 字最佳'),
+    key: z.string().optional().describe('当前会话 key（private:xxx / group:xxx），默认私聊主人'),
+    size: z.string().optional().describe('尺寸，默认 1024x1024；hd 档默认 2K'),
+    quality: z.string().optional().describe('fast = 免费 CogView（默认）；local = 主人电脑本地 SDXL（免费、约 8 秒，画她自己/写实/精细最好）；hd = Seedream 5.0-flash（约 0.2 元/张）；best = Seedream 5.5（最贵）') // DRAW_TIERS
+  },
+  async ({ token, prompt, key, size, quality }) => {
+    try {
+      if (process.env.SURFCORE_DRAW_ENABLED !== '1') return { content: [{ type: 'text', text: '画图功能暂时关着（还没调好），跟他说现在画不了。' }] }; // DRAW_OFF
+      const _k = key || ('private:' + String(cfg?.ownerQQ || process.env.SURFCORE_OWNER_QQ || '')); // OWNER_KEY_FALLBACK
+      const _q = String(quality || 'fast');
+      const _local = _q.startsWith('local');
+      const data = await agentApi(_local ? '/api/images/draw-local' : '/api/images/draw', { // DRAW_LOCAL
+        method: 'POST',
+        body: JSON.stringify({ prompt, key: _k, size, quality: _local ? (_q === 'local-quality' ? 'quality' : 'fast') : _q, send: true }),
+        headers: { 'x-agent-token': token },
+        timeoutMs: 260000
+      });
+      if (_local && data && (data.busy || data.offline)) {
+        return { content: [{ type: 'text', text: (data.busy ? '他电脑显卡这会儿正忙着（可能在玩游戏），这张画不了；要么等我问他要不要用云端画，要么直接跟他说现在画不了。' : '本地画图机没开，这张画不了；不要假装画了，直接跟他说现在画不了。') }] };
+      }
+      if (!data?.ok) {
+        return { content: [{ type: 'text', text: (data?.filtered ? '这张被内容审核拦了（提示词可能太露），换个说法再试一次' : ('画图失败：' + (data?.error || '未知'))) }] };
+      }
+      return { content: [{ type: 'text', text: (_local ? ('画好了（本地 ' + Math.round((data.ms || 0) / 1000) + ' 秒），画面是：' + String(prompt || '').slice(0, 50) + '。图已经发出去了——用你平时的语气就这张图说一句（比如哪部分你想改、或者你自己看它什么感觉），别只说“画好了”。') : (data.softened ? '这张换了个软点的说法才画出来，已经发给他了' : '画好了，已经发给他了')) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: '画图失败：' + (error?.message ?? error) }] };
+    }
+  }
+);
+
+// ── 实体档案（ENTITY_MCP，2026-11-18）：人 + 事件两层；比日记结构化，专门回答「他这事到哪一步了」
+server.tool(
+  'qq_entity_note',
+  '往实体档案里记一条事件或进展（和谁有关、什么事、到哪一步）。日记是感受，这个是事实：以后查「他考研到哪一步」就靠它。同一句话一天内不会重复写入。',
+  {
+    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    who: z.string().optional().describe('和谁有关：名字、昵称或 QQ 号'),
+    topic: z.string().optional().describe('事项，如「考研」「伞」「好感约定」'),
+    summary: z.string().describe('一句话写清发生了什么 / 到哪一步'),
+    status: z.string().optional().describe('状态：进行中 / 待办 / 已完成')
+  },
+  async ({ token, who, topic, summary, status }) => {
+    try {
+      const data = await agentApi('/api/socialV2/entity-note', {
+        method: 'POST',
+        body: JSON.stringify({ who, topic, summary, status }),
+        headers: { 'x-agent-token': token },
+        timeoutMs: 15000
+      });
+      return { content: [{ type: 'text', text: data?.dup ? '这条已经记过了' : ('记下了（档案共 ' + (data?.count ?? '?') + ' 条）') }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: '记档案失败：' + (error?.message ?? error) }] };
+    }
+  }
+);
+
+server.tool(
+  'qq_entity_query',
+  '查实体档案：某个人是谁/什么关系，或某件事进展到哪、什么时候发生的。回答「我们之前说过这个吗」先查它，别猜。',
+  {
+    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    who: z.string().optional().describe('按人过滤：名字或 QQ 号'),
+    q: z.string().optional().describe('关键词，如「考研」「伞」'),
+    limit: z.number().optional().describe('最多几条，默认 6')
+  },
+  async ({ token, who, q, limit }) => {
+    try {
+      const data = await agentApi('/api/socialV2/entities', {
+        method: 'POST',
+        body: JSON.stringify({ who, q, limit }),
+        headers: { 'x-agent-token': token },
+        timeoutMs: 15000
+      });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: '查档案失败：' + (error?.message ?? error) }] };
+    }
+  }
+);
 
 // ── 记忆：回忆 / 日记（MEMV2_MCP，2026-10-31）────────────────────────────
 server.tool(

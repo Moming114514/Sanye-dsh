@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { summarize } from '../lib/freeai.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const EMOTION = /害怕|难受|撑不住|想哭|理想|梦想|从前|以后|走了|住院|焦虑|压力|迷茫|委屈|想家|不甘心/;
+const EMOTION = /害怕|难受|撑不住|想哭|理想|梦想|从前|以后|走了|住院|焦虑|压力|迷茫|委屈|想家|不甘心|累了|撑不|喜欢|想你|谢谢你|陪着|约定|对不起|孤单|睡不着|开心|难过|紧张|高考|考研/;
 const LOOKBACK = 8;
 const MAX_SEG_CHARS = 3000;
 
@@ -62,8 +62,9 @@ export function recentTalkEntries(file, nowTs = Date.now(), { max = 2, days = 7 
   } catch { return []; }
 }
 
-export function pickSegments(conversations, { maxSegments = 4, minMessages = 6, testAll = false } = {}) {
+export function pickSegments(conversations, { maxSegments = 4, minMessages = 4, testAll = false } = {}) {
   const picks = [];
+  const lastResort = [];
   for (const [key, conv] of Object.entries(conversations || {})) {
     if (!String(key).startsWith('private:')) continue;
     const msgs = (Array.isArray(conv && conv.recentMessages) ? conv.recentMessages : [])
@@ -71,12 +72,22 @@ export function pickSegments(conversations, { maxSegments = 4, minMessages = 6, 
       .filter((x) => x.at > 0 && x.text);
     if (msgs.length < minMessages) continue;
     const tail = msgs.slice(-LOOKBACK);
-    if (!testAll && !EMOTION.test(tail.map((x) => x.text).join('\n'))) continue;
+    // TALK_FALLBACK：最后 8 条没有情绪词也别整段丢掉——先把候选收集起来，兜底时按条数取最多的那段
+    const emotional = testAll || EMOTION.test(tail.map((x) => x.text).join('\n'));
+    if (!emotional) { lastResort.push({ key, msgs }); continue; }
     let text = msgs.map((x) => x.text).join('\n');
     if (text.length > MAX_SEG_CHARS) text = text.slice(-MAX_SEG_CHARS);
     picks.push({ key, text, lastAt: msgs[msgs.length - 1].at });
   }
   picks.sort((a, b) => b.lastAt - a.lastAt);
+  if (!picks.length && lastResort.length) {
+    // 兜底：当天确实聊了很多，但没有情绪词命中——取消息最多的那段，仍记一条
+    lastResort.sort((a, b) => b.msgs.length - a.msgs.length);
+    const cand = lastResort[0];
+    let text = cand.msgs.map((x) => x.text).join('\n');
+    if (text.length > MAX_SEG_CHARS) text = text.slice(-MAX_SEG_CHARS);
+    picks.push({ key: cand.key, text, lastAt: cand.msgs[cand.msgs.length - 1].at });
+  }
   return picks.slice(0, Math.max(0, Number(maxSegments) || 0));
 }
 
@@ -168,6 +179,21 @@ export function createTalkDigest({ cfg = {}, log = () => {}, memory, save, getCa
       } catch (e) {
         log('[谈心归档] 写入 jsonl 失败：' + String((e && e.message) || e));
       }
+      if (wrote) {
+        // ENTITY_FROM_TALK：长谈归档同时追加一条实体档案事件（人+事+时间），供以后按人/事查询
+        try {
+          const entFile = path.join(stateDir(), 'entities.json');
+          let ent = {};
+          try { ent = JSON.parse(fs.readFileSync(entFile, 'utf8')) || {}; } catch {}
+          const events = Array.isArray(ent.events) ? ent.events : [];
+          const oneLine = String(detail).split('\n').map((x) => x.trim()).filter(Boolean).slice(0, 2).join(' / ').slice(0, 120);
+          events.push({ id: 'talk-' + key, at: seg.lastAt || t, source: 'talk', who: '他', topic: '谈心', summary: oneLine, status: '聊天' });
+          ent.events = events.slice(-400);
+          fs.writeFileSync(entFile, JSON.stringify(ent, null, 2));
+        } catch (e) {
+          log('[谈心归档] 写实体档案失败：' + String((e && e.message) || e));
+        }
+      }
       const r = wrote ? { added: true, key } : null;
       if (!r || !r.added) { failed += 1; continue; }
       existing.add(key);
@@ -205,7 +231,9 @@ export function createTalkDigest({ cfg = {}, log = () => {}, memory, save, getCa
     if (c.enabled === false) return null;
     const t = now();
     const d = new Date(t);
-    if (d.getHours() !== Number(c.hour) || d.getMinutes() !== Number(c.minute)) return null;
+    // TALK_CATCHUP：过了 23:50 当天还没跑就补跑（原先要求分钟严格等于 50，桥一重启就整天错过）
+    const _dueMin = Number(c.hour) * 60 + Number(c.minute);
+    if (d.getHours() * 60 + d.getMinutes() < _dueMin) return null;
     const day = east8Day(t);
     if (readProgress().lastRunDay === day) return null;
     const out = await runOnce();
